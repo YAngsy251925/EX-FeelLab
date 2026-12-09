@@ -5,13 +5,13 @@
 #include "CommonUIExtensions.h"
 #include "Input/CommonUIInputTypes.h"
 #include "NativeGameplayTags.h"
+#include "UI/EXUITags.h"
 
 // 原生 tag(模块加载期注册,无需 DefaultGameplayTags.ini):
 // UI.Action.ESCMENU → DefaultInput.ini [CommonUIInputSettings] +InputActions 的查表键(键位来源);
 //   注意 FUIActionTag 的根 tag 是 "UI.Action"(UITag.h:138),Esc 动作 tag 必须在它之下,否则 ConvertChecked 直接 check 崩溃;
-// UI.Layer.Menu → 菜单屏目标层(与 W_EXRootLayout 的层栈绑定名对齐)。
+// UI.Layer.Menu → 复用 EXUITags.h 里的 TAG_EX_UI_LAYER_MENU，避免 Unity Build 下重复定义。
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_EX_UI_ESCMENU, "UI.Action.ESCMENU");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_EX_UI_LAYER_MENU, "UI.Layer.Menu");
 
 DEFINE_LOG_CATEGORY_STATIC(LogEXHud, Log, All);
 

@@ -329,30 +329,32 @@ void UFeelCombatComponent::OnInputIntent(const FFeelInputIntent& Intent)
 			return;
 		}
 
-		++CancelCount;
-
-		// A3 的定义：**输入→规则生效的延迟**（响应性），不是"窗口内第几帧按的"。
-		FFeelCsvRow& CancelRow = AddCsvRow(CurrentFrame, TEXT("Cancel"), 0.f);
-		const int32 InputToEffect = static_cast<int32>(GFrameCounter) - Intent.Frame;
-		CancelRow.CancelErrorFrames = InputToEffect;
-		if (ActiveTiming.CancelWindows.IsValidIndex(WindowState.CancelWindowIndex))
-		{
-			const int32 OpenFrame = ActiveTiming.CancelWindows[WindowState.CancelWindowIndex].OpenFrame;
-			UE_LOG(LogFeel, Display,
-				TEXT("[FeelCombat] 取消：第 %d 帧（窗口#%d 开于 %d，窗口内偏移 +%d）→ %s；输入→生效 %d 帧"),
-				CurrentFrame, WindowState.CancelWindowIndex, OpenFrame, CurrentFrame - OpenFrame,
-				*NextTag.ToString(), InputToEffect);
-		}
-
-		if (UFeelRecordSubsystem* Recorder = UFeelRecordSubsystem::Get(this))
-		{
-			Recorder->LogEvent(TEXT("input"),
-				FString::Printf(TEXT("cancel@%d -> %s"), CurrentFrame, *NextTag.ToString()));
-		}
-
 		const int32 DeferredBefore = PendingWeaponCount;
-		if (ExecuteMove(NextTag, Intent))
+		const int32 CancelFrameBefore = CurrentFrame;
+		FString RejectReason;
+		if (ExecuteMove(NextTag, Intent, &RejectReason))
 		{
+			++CancelCount;
+
+			// A3 的定义：**输入→规则生效的延迟**（响应性），不是"窗口内第几帧按的"。
+			FFeelCsvRow& CancelRow = AddCsvRow(CancelFrameBefore, TEXT("Cancel"), 0.f);
+			const int32 InputToEffect = static_cast<int32>(GFrameCounter) - Intent.Frame;
+			CancelRow.CancelErrorFrames = InputToEffect;
+			if (ActiveTiming.CancelWindows.IsValidIndex(WindowState.CancelWindowIndex))
+			{
+				const int32 OpenFrame = ActiveTiming.CancelWindows[WindowState.CancelWindowIndex].OpenFrame;
+				UE_LOG(LogFeel, Display,
+					TEXT("[FeelCombat] 取消：第 %d 帧（窗口#%d 开于 %d，窗口内偏移 +%d）→ %s；输入→生效 %d 帧"),
+					CancelFrameBefore, WindowState.CancelWindowIndex, OpenFrame, CancelFrameBefore - OpenFrame,
+					*NextTag.ToString(), InputToEffect);
+			}
+
+			if (UFeelRecordSubsystem* Recorder = UFeelRecordSubsystem::Get(this))
+			{
+				Recorder->LogEvent(TEXT("input"),
+					FString::Printf(TEXT("cancel@%d -> %s"), CancelFrameBefore, *NextTag.ToString()));
+			}
+
 			ReportOutcome(Intent, EEXInputOutcome::Executed);
 		}
 		else if (PendingWeaponCount > DeferredBefore)
@@ -361,7 +363,9 @@ void UFeelCombatComponent::OnInputIntent(const FFeelInputIntent& Intent)
 		}
 		else
 		{
-			RejectPress(Intent, FString::Printf(TEXT("取消目标 %s 未能起手（未持剑或正在收刀）"), *NextTag.ToString()));
+			RejectPress(Intent, RejectReason.IsEmpty()
+				? FString::Printf(TEXT("取消目标 %s 未能起手"), *NextTag.ToString())
+				: RejectReason);
 		}
 		return;
 	}
@@ -386,7 +390,8 @@ void UFeelCombatComponent::OnInputIntent(const FFeelInputIntent& Intent)
 		}
 
 		const int32 DeferredBefore = PendingWeaponCount;
-		if (ExecuteMove(EntryTag, Intent))
+		RejectReason.Reset();
+		if (ExecuteMove(EntryTag, Intent, &RejectReason))
 		{
 			ReportOutcome(Intent, EEXInputOutcome::Executed);
 		}
@@ -398,7 +403,9 @@ void UFeelCombatComponent::OnInputIntent(const FFeelInputIntent& Intent)
 		}
 		else
 		{
-			RejectPress(Intent, FString::Printf(TEXT("起手目标 %s 未能起手（未持剑或正在收刀）"), *EntryTag.ToString()));
+			RejectPress(Intent, RejectReason.IsEmpty()
+				? FString::Printf(TEXT("起手目标 %s 未能起手"), *EntryTag.ToString())
+				: RejectReason);
 		}
 		return;
 	}
@@ -885,9 +892,16 @@ void UFeelCombatComponent::ResumeDeferredMove(const FGameplayTag& MoveTag)
 	UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 武器就绪，兑现被推迟的招式 %s（A1=%d 帧）"), *MoveTag.ToString(),
 		static_cast<int32>(GFrameCounter) - Intent.Frame);
 	// ExecutedCount 由 ExecuteMove 内部记，这里不能再加一次（之前重复计数导致守恒式差 -1）
-	if (ExecuteMove(MoveTag, Intent))
+	FString RejectReason;
+	if (ExecuteMove(MoveTag, Intent, &RejectReason))
 	{
 		ReportOutcome(Intent, EEXInputOutcome::Executed);
+	}
+	else
+	{
+		RejectPress(Intent, RejectReason.IsEmpty()
+			? FString::Printf(TEXT("推迟招式 %s 兑现失败"), *MoveTag.ToString())
+			: RejectReason);
 	}
 }
 
@@ -1608,14 +1622,17 @@ bool UFeelCombatComponent::RedeemAtMoveEnd()
 		*BestTag.ToString(), BestPriority);
 
 	const int32 DeferredBefore = PendingWeaponCount;
-	if (!ExecuteMove(BestTag, Chosen))
+	FString RejectReason;
+	if (!ExecuteMove(BestTag, Chosen, &RejectReason))
 	{
 		if (PendingWeaponCount > DeferredBefore)
 		{
 			UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 招式结束兑现推迟：等拔剑（%s）"), *BestTag.ToString());
 			return true;   // 输入已交给装备层，不算失败
 		}
-		RejectPress(Chosen, FString::Printf(TEXT("招式结束兑现目标 %s 未能起手（未持剑或正在收刀）"), *BestTag.ToString()));
+		RejectPress(Chosen, RejectReason.IsEmpty()
+			? FString::Printf(TEXT("招式结束兑现目标 %s 未能起手"), *BestTag.ToString())
+			: RejectReason);
 		return false;
 	}
 	ReportOutcome(Chosen, EEXInputOutcome::Executed);
@@ -1939,24 +1956,28 @@ void UFeelCombatComponent::Redeem(const FCombatWindowState& State)
 	const FFeelInputIntent Chosen = PendingEdges[BestIndex].Intent;
 	PendingEdges.RemoveAt(BestIndex);
 
-	++FulfilledCount;
-	++CancelCount;
-	UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 缓冲兑现：第 %d 帧 → %s（优先级 %d，窗口#%d）"),
-		CurrentFrame, *BestTag.ToString(), BestPriority, State.CancelWindowIndex);
-
 	ExpireAllPendingEdges(TEXT("被更高优先级/更晚的输入取代"));
 
 	const int32 DeferredBefore = PendingWeaponCount;
-	if (!ExecuteMove(BestTag, Chosen))
+	const int32 RedeemFrameBefore = CurrentFrame;
+	FString RejectReason;
+	if (!ExecuteMove(BestTag, Chosen, &RejectReason))
 	{
 		if (PendingWeaponCount > DeferredBefore)
 		{
 			UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 缓冲兑现推迟：等拔剑（%s）"), *BestTag.ToString());
 			return;
 		}
-		RejectPress(Chosen, FString::Printf(TEXT("缓冲兑现目标 %s 未能起手（未持剑或正在收刀）"), *BestTag.ToString()));
+		RejectPress(Chosen, RejectReason.IsEmpty()
+			? FString::Printf(TEXT("缓冲兑现目标 %s 未能起手"), *BestTag.ToString())
+			: RejectReason);
 		return;
 	}
+
+	++FulfilledCount;
+	++CancelCount;
+	UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 缓冲兑现：第 %d 帧 → %s（优先级 %d，窗口#%d）"),
+		RedeemFrameBefore, *BestTag.ToString(), BestPriority, State.CancelWindowIndex);
 	ReportOutcome(Chosen, EEXInputOutcome::Executed);
 }
 
@@ -1987,15 +2008,62 @@ void UFeelCombatComponent::UpdateStateFromWindows(const FCombatWindowState& Wind
 	}
 }
 
-bool UFeelCombatComponent::ExecuteMove(const FGameplayTag& MoveTag, const FFeelInputIntent& Intent)
+bool UFeelCombatComponent::ExecuteMove(const FGameplayTag& MoveTag, const FFeelInputIntent& Intent, FString* OutRejectReason)
 {
 	const FCombatMoveRow* Row = UGameHelperStatics::GetCombatMove(this, MoveTag);
 	if (!Row)
 	{
-		UE_LOG(LogFeel, Warning, TEXT("[FeelCombat] 表里找不到招式 %s"), *MoveTag.ToString());
-		++DiscardedCount;
+		const FString Reason = FString::Printf(TEXT("表里找不到招式 %s"), *MoveTag.ToString());
+		UE_LOG(LogFeel, Warning, TEXT("[FeelCombat] %s"), *Reason);
+		if (OutRejectReason) { *OutRejectReason = Reason; }
 		return false;
 	}
+
+	// =========================================================================
+	// 第一阶段：全部只读门禁检查（任一门禁失败必须在改动 ActiveMove/停止旧蒙太奇前返回，
+	// 防止连段取消被拒时腰斩正在播放的招式或撕裂状态机）
+	// =========================================================================
+
+	// 1. 武器状态门禁：正在收刀时装备层否决本次起手
+	if (OnMoveStarting.IsBound())
+	{
+		bool bReady = true;
+		OnMoveStarting.Broadcast(MoveTag, bReady);
+		if (!bReady)
+		{
+			++WeaponDeniedCount;
+			const FString Reason = FString::Printf(TEXT("%s 被武器否决：未持剑或正在收刀"), *MoveTag.ToString());
+			UE_LOG(LogFeel, Display, TEXT("[FeelCombat] %s"), *Reason);
+			if (OutRejectReason) { *OutRejectReason = Reason; }
+			return false;
+		}
+	}
+
+	// 2. 资源（气）门禁：只读查询，不扣费；扣费发生在蒙太奇真正播起之后
+	if (Row->QiCost > 0.f || !Row->QiEffectOverride.IsNull())
+	{
+		UFeelQiComponent* QiComponent = GetOwner() ? GetOwner()->FindComponentByClass<UFeelQiComponent>() : nullptr;
+		if (!QiComponent)
+		{
+			const FString Reason = FString::Printf(TEXT("%s 配了气消耗但角色没有 UFeelQiComponent"), *MoveTag.ToString());
+			UE_LOG(LogFeel, Warning, TEXT("[FeelCombat] %s，拒绝起手"), *Reason);
+			if (OutRejectReason) { *OutRejectReason = Reason; }
+			return false;
+		}
+		if (!QiComponent->CanAffordConfigured(Row->QiEffectOverride, Row->QiCost))
+		{
+			const float EffectiveCost = QiComponent->ResolveConfiguredCost(Row->QiEffectOverride, Row->QiCost);
+			const FString Reason = FString::Printf(TEXT("%s 气不足：需要 %.0f（消耗 %.0f + 保留 %.0f），当前 %.0f"),
+				*MoveTag.ToString(), EffectiveCost + QiComponent->ReserveFloor, EffectiveCost, QiComponent->ReserveFloor, QiComponent->GetQi());
+			UE_LOG(LogFeel, Display, TEXT("[FeelCombat] %s，拒绝起手"), *Reason);
+			if (OutRejectReason) { *OutRejectReason = Reason; }
+			return false;
+		}
+	}
+
+	// =========================================================================
+	// 第二阶段：全部门禁通过，开始安全切换逻辑状态与蒙太奇
+	// =========================================================================
 
 	UAnimInstance* AnimInstance = nullptr;
 	if (const ACharacter* Character = Cast<ACharacter>(GetOwner()))
@@ -2033,78 +2101,44 @@ bool UFeelCombatComponent::ExecuteMove(const FGameplayTag& MoveTag, const FFeelI
 		}
 	}
 
-	// 事件驱动：出招前先问装备层武器是否就绪。未就绪时装备层只拔刀（瞬时），本次出招被否决。
-	if (OnMoveStarting.IsBound())
-	{
-		bool bReady = true;
-		OnMoveStarting.Broadcast(MoveTag, bReady);
-		if (!bReady)
-		{
-			// 装备层否决了这一招（只可能是"正在收刀"：收刀蒙太奇与攻击同占 DefaultSlot）。
-			// 这里直接失败返回，不记 PendingWeaponCount、不记 DeferredWeaponIntent——
-			// 延迟出招机制已随拔刀动画一起移除，没有任何人会兑现 deferred 输入，
-			// 若在这里记下就会变成静默丢输入。
-			++WeaponDeniedCount;
-			UE_LOG(LogFeel, Display, TEXT("[FeelCombat] %s 被武器否决：未持剑或正在收刀"), *MoveTag.ToString());
-			return false;
-		}
-	}
-
-	// ---- 资源门禁：表里配了 QiCost 就要求现在付得起 ----
-	// 只做查询，不扣费；扣费发生在蒙太奇真的播起来之后（见下）。
-	if (Row->QiCost > 0.f || !Row->QiEffectOverride.IsNull())
-	{
-		UFeelQiComponent* QiComponent = GetOwner() ? GetOwner()->FindComponentByClass<UFeelQiComponent>() : nullptr;
-		if (!QiComponent)
-		{
-			UE_LOG(LogFeel, Warning, TEXT("[FeelCombat] %s 配了 QiCost=%.0f 但角色没有 UFeelQiComponent，拒绝起手"),
-				*MoveTag.ToString(), Row->QiCost);
-			++RejectedIntentCount;
-			return false;
-		}
-		if (!QiComponent->CanAffordConfigured(Row->QiEffectOverride, Row->QiCost))
-		{
-			UE_LOG(LogFeel, Display, TEXT("[FeelCombat] %s 气不足（需 %.0f，当前 %.0f），拒绝起手"),
-				*MoveTag.ToString(), Row->QiCost, QiComponent->GetQi());
-			++RejectedIntentCount;
-			return false;
-		}
-	}
-
 	bMoveActive = true;
 	CurrentFrame = 0;
 	FrameAccumulator = 0.0;
 
 
-	// 朝向契约：**每一段**招式都以「本段进入 Startup 那一刻的相机 yaw」释放，段内冻结。
-	//   · 基准在段起手同帧定下（不等下一 tick 的 UpdateMovementPolicy），因为相机在招式期间
-	//     还在插值追赶角色，同一份推杆逐帧指向不同世界方向，基准会被一路带偏。
-	//   · 连段第 2 段起**同样重取**：玩家在连段窗口里转了相机，下一段就朝新的镜头方向。
-	//     之前这里套了 if (!bChaining) 只为「整链冻结」，导致第 2 段起永远沿用第 1 段的朝向，
-	//     表现为「combo 后续段只能朝第一招的方向」。
-	//   · 段内不转向由下面 TurnScale = 0 保证（UpdateMovementPolicy 恒走硬锁分支）。
-	//   · 无移动输入时同样按相机前向释放——这正是「不推杆也要朝镜头方向出招」的场合，
-	//     不能走 ResolveWorldMoveDir（它在无输入时返回 false，会保持原朝向）。
+	// 朝向契约（3C 闭环）：
+	//   · 锁定中优先朝向 UFeelFocusComponent::GetAimDirection（避免软锁微偏相机时打偏）；
+	//   · 未锁定时以本段进入 Startup 那一刻的相机 yaw 释放，段内由蓝图守卫 IsRotationLocked() 冻结转向；
+	//   · 连段第 2 段起同样重取：玩家在连段窗口里切换锁定目标或转动相机，下一段即朝新基准。
 	{
 		if (APawn* OwnerPawn = Cast<APawn>(GetOwner()))
 		{
-			const float CameraYaw = OwnerPawn->GetController()
+			float TargetYaw = OwnerPawn->GetController()
 				? OwnerPawn->GetController()->GetControlRotation().Yaw
 				: OwnerPawn->GetActorRotation().Yaw;
+			const TCHAR* AimSource = TEXT("相机");
 
-			LockedYaw = CameraYaw;
-			ChainAimDir = FRotator(0.f, CameraYaw, 0.f).Vector();
+			if (const UFeelFocusComponent* Focus = OwnerPawn->FindComponentByClass<UFeelFocusComponent>())
+			{
+				FVector FocusAimDir = FVector::ZeroVector;
+				if (Focus->GetAimDirection(FocusAimDir))
+				{
+					TargetYaw = FocusAimDir.Rotation().Yaw;
+					AimSource = TEXT("锁定目标");
+				}
+			}
+
+			LockedYaw = TargetYaw;
+			ChainAimDir = FRotator(0.f, TargetYaw, 0.f).Vector();
 			ChainAimDir.Z = 0.f;
 			ChainAimDir.Normalize();
 			bChainAimValid = true;
 
-
-
 			// 同帧把角色朝向摆到基准上，避免第 0 帧还朝旧方向
-			OwnerPawn->SetActorRotation(FRotator(0.f, CameraYaw, 0.f));
+			OwnerPawn->SetActorRotation(FRotator(0.f, TargetYaw, 0.f));
 
-			UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 朝向锁定 %s：相机 yaw %.0f°（本段起手同帧定基准，段内冻结）"),
-				*MoveTag.ToString(), CameraYaw);
+			UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 朝向锁定 %s：%s yaw %.0f°（本段起手同帧定基准，段内冻结）"),
+				*MoveTag.ToString(), AimSource, TargetYaw);
 		}
 	}
 
@@ -2599,35 +2633,6 @@ void UFeelCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 
 	// 移动约束：按当前窗口位刷新（阶段 A）
 	UpdateMovementPolicy();
-
-	// 朝向诊断（Feel.DiagRotation 0 可关）：把决定 CMC 怎么转的四项与两个 yaw 一起打出来。
-	// 为什么需要它：无输入时加速度为 0，唯一能让角色跟相机转的只有 bUseControllerDesiredRotation
-	// 这条分支，而它由蓝图按 WantsToStrafe || WantsToAim 每帧写入；C++ 侧看不到运行时值。
-	{
-		static TAutoConsoleVariable<int32> CVarDiagRotation(
-			TEXT("Feel.DiagRotation"), 1, TEXT("1 = 招式期间每 5 帧打印一次朝向相关状态"), ECVF_Cheat);
-		if (bMoveActive && CVarDiagRotation.GetValueOnGameThread() != 0)
-		{
-			static int32 DiagRotCounter = 0;
-			if ((++DiagRotCounter % 5) == 0)
-			{
-				const ACharacter* OwnerCharacter = Cast<ACharacter>(GetOwner());
-				const UCharacterMovementComponent* OwnerMovement = OwnerCharacter ? OwnerCharacter->GetCharacterMovement() : nullptr;
-				const APawn* OwnerPawn = Cast<APawn>(GetOwner());
-				const float CtrlYaw = (OwnerPawn && OwnerPawn->GetController())
-					? OwnerPawn->GetController()->GetControlRotation().Yaw : -999.f;
-				UE_LOG(LogFeel, Display,
-					TEXT("[FeelCombat] 朝向诊断 帧 %d %s: desiredRot=%d orientMov=%d rateYaw=%.1f accel=%.2f actor=%.1f ctrl=%.1f"),
-					CurrentFrame, *ActiveMoveTag.ToString(),
-					(OwnerMovement && OwnerMovement->bUseControllerDesiredRotation) ? 1 : 0,
-					(OwnerMovement && OwnerMovement->bOrientRotationToMovement) ? 1 : 0,
-					OwnerMovement ? OwnerMovement->RotationRate.Yaw : -999.f,
-					OwnerMovement ? OwnerMovement->GetCurrentAcceleration().Size2D() : -999.f,
-					OwnerCharacter ? OwnerCharacter->GetActorRotation().Yaw : -999.f,
-					CtrlYaw);
-			}
-		}
-	}
 
 	// 顿帧中：帧不推进、动画冻结，但输入仍然进缓冲（不丢招）
 	if (IsInHitstop())

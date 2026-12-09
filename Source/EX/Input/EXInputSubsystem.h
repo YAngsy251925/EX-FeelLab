@@ -6,6 +6,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/LocalPlayerSubsystem.h"
+#include "UObject/ObjectKey.h"
 #include "Input/EXInputTypes.h"
 #include "Input/EXInputTrace.h"
 #include "EXInputSubsystem.generated.h"
@@ -110,25 +111,25 @@ private:
 	/** P1 没有配置资产：恒返回空。P2 接 UEXPawnInputComponent 后在此查表。 */
 	const UInputAction* FindActionForTag(const FGameplayTag& InputTag) const;
 
-	/** 当前动作集合（以 IA 为键），每个动作 4 条绑定 */
-	TMap<const UInputAction*, FEXActionBindingSet> Bindings;
+	/** 当前动作集合（以 TObjectKey 为键，避免卸载资产后的悬空裸指针），每个动作 4 条绑定 */
+	TMap<TObjectKey<const UInputAction>, FEXActionBindingSet> Bindings;
 
 	/** 运行期观察到的 IMC（映射重建只给 IA 列表，IMC 名靠委托记录） */
 	TArray<TWeakObjectPtr<const UInputMappingContext>> KnownContexts;
 
-	/** 以 IA 为键的当前值 */
-	TMap<const UInputAction*, FInputActionValue> CurrentValues;
+	/** 以 TObjectKey 为键的当前值 */
+	TMap<TObjectKey<const UInputAction>, FInputActionValue> CurrentValues;
 
 	/** 按住中的按下记录 Seq */
-	TMap<const UInputAction*, uint64> PressSeqs;
+	TMap<TObjectKey<const UInputAction>, uint64> PressSeqs;
 
 	FEXInputTrace Trace;
 
 	/** 当前生效的 Pawn 级 Agent */
 	TWeakObjectPtr<UEXPawnInputComponent> ActiveAgent;
 
-	/** 由 Agent 配置加入的 IMC；解绑时只移除这些（蓝图自己加的不动） */
-	TSet<const UInputMappingContext*> OwnedMappingContexts;
+	/** 由当前 ActiveAgent 配置加入的 IMC；仅注销当前 ActiveAgent 时移除 */
+	TSet<TObjectKey<const UInputMappingContext>> OwnedMappingContexts;
 
 	// ---- 输入模式 ----
 	/** 每个模式标签的持有者计数 */

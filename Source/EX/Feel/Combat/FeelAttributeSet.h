@@ -71,6 +71,7 @@ public:
 
 protected:
 	virtual void PreAttributeChange(const FGameplayAttribute& Attribute, float& NewValue) override;
+	virtual void PreAttributeBaseChange(const FGameplayAttribute& Attribute, float& NewValue) const override;
 	virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData& Data) override;
 
 	/** 联机：属性要复制到客户端，否则客户端看到的是初始值（血量永远满） */
@@ -89,9 +90,6 @@ protected:
 	void OnRep_MaxQi(const FGameplayAttributeData& OldValue);
 
 private:
-	/** PreAttributeChange 里记下的改动前血量（PostGameplayEffectExecute 广播的 OldValue 用它） */
-	float PendingOldHealth = -1.f;
-
-	/** 同上，气的改动前值 */
-	float PendingOldQi = -1.f;
+	/** 钳制辅助：PreAttributeChange 与 PreAttributeBaseChange 共用 */
+	void ClampAttribute(const FGameplayAttribute& Attribute, float& NewValue) const;
 };

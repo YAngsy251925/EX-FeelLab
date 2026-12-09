@@ -72,27 +72,36 @@ void UEXInputSubsystem::PopInputMode(FEXInputModeHandle Handle)
 		return;
 	}
 
-	int32* Count = ModeOwners.Find(Handle.ModeTag);
+	// 句柄防重复释放：只有登记表里还活着的句柄才允许扣减计数，防止误伤同标签的其他持有者
+	FGameplayTag RegisteredTag;
+	if (!ModeHandleTags.RemoveAndCopyValue(Handle.Id, RegisteredTag))
+	{
+		UE_LOG(LogEXInput, Warning, TEXT("[EXInput] PopInputMode 忽略已释放或未知的句柄 %llu（%s）"),
+			Handle.Id, *Handle.ModeTag.ToString());
+		return;
+	}
+
+	const FGameplayTag EffectiveTag = RegisteredTag.IsValid() ? RegisteredTag : Handle.ModeTag;
+	int32* Count = ModeOwners.Find(EffectiveTag);
 	if (!Count || *Count <= 0)
 	{
-		UE_LOG(LogEXInput, Warning, TEXT("[EXInput] PopInputMode 句柄 %llu（%s）没有对应的持有者"), Handle.Id, *Handle.ModeTag.ToString());
+		UE_LOG(LogEXInput, Warning, TEXT("[EXInput] PopInputMode 句柄 %llu（%s）没有对应的持有者"), Handle.Id, *EffectiveTag.ToString());
 		return;
 	}
 
 	--(*Count);
-	ModeHandleTags.Remove(Handle.Id);
 
 	if (*Count <= 0)
 	{
-		ModeOwners.Remove(Handle.ModeTag);
+		ModeOwners.Remove(EffectiveTag);
 		if (BoundEnhancedInput.IsValid() && BoundPlayerInput.IsValid())
 		{
-			BoundEnhancedInput->RemoveTagFromInputMode(Handle.ModeTag);
+			BoundEnhancedInput->RemoveTagFromInputMode(EffectiveTag);
 		}
 	}
 
 	SyncGameplayTag();
-	UE_LOG(LogEXInput, Display, TEXT("[EXInput] 弹出输入模式 %s（句柄 %llu）"), *Handle.ModeTag.ToString(), Handle.Id);
+	UE_LOG(LogEXInput, Display, TEXT("[EXInput] 弹出输入模式 %s（句柄 %llu）"), *EffectiveTag.ToString(), Handle.Id);
 }
 
 bool UEXInputSubsystem::PopInputModeById(uint64 Id)
@@ -168,11 +177,16 @@ FEXInputBlockHandle UEXInputSubsystem::BlockMove(FName Reason)
 	FEXInputBlockHandle Handle;
 	Handle.Id = NextHandleId++;
 	Handle.Reason = Reason;
+	const bool bWasEmpty = BlockMoveOwners.Num() == 0;
 	BlockMoveOwners.Add(Handle);
 
-	if (APlayerController* PC = BoundController.Get())
+	// 边缘触发（0 -> 1）：只向 PlayerController 压入一次 IgnoreMoveInput，与 UnblockMove（1 -> 0）严格配对
+	if (bWasEmpty)
 	{
-		PC->SetIgnoreMoveInput(true);
+		if (APlayerController* PC = BoundController.Get())
+		{
+			PC->SetIgnoreMoveInput(true);
+		}
 	}
 
 	UE_LOG(LogEXInput, Display, TEXT("[EXInput] BlockMove（%s，句柄 %llu，共 %d 个）"), *Reason.ToString(), Handle.Id, BlockMoveOwners.Num());
@@ -231,8 +245,20 @@ void UEXInputSubsystem::RegisterAgent(UEXPawnInputComponent* Agent)
 		return;
 	}
 
+	// 切换 Pawn 时若已有旧的 ActiveAgent，先干净注销，防止旧 IMC 残留或旧 Agent 延迟注销误拆新 IMC
+	if (UEXPawnInputComponent* Previous = ActiveAgent.Get())
+	{
+		if (Previous == Agent)
+		{
+			Agent->SetRegistered(true);
+			return;
+		}
+		UnregisterAgent(Previous);
+	}
+
 	ActiveAgent = Agent;
 	Agent->SetRegistered(true);
+	Agent->RefreshConfigCache();
 
 	TArray<const UEXInputConfig*> Configs;
 	Agent->GetAllConfigs(Configs);
@@ -262,7 +288,7 @@ void UEXInputSubsystem::RegisterAgent(UEXPawnInputComponent* Agent)
 			FModifyContextOptions Options;
 			Options.bIgnoreAllPressedKeysUntilRelease = false;
 			EnhancedInput->AddMappingContext(Context, Entry.Priority, Options);
-			OwnedMappingContexts.Add(Context);
+			OwnedMappingContexts.Add(TObjectKey<const UInputMappingContext>(Context));
 			++Added;
 		}
 	}
@@ -280,11 +306,16 @@ void UEXInputSubsystem::UnregisterAgent(UEXPawnInputComponent* Agent)
 		return;
 	}
 
-	if (ActiveAgent.Get() == Agent)
-	{
-		ActiveAgent = nullptr;
-	}
 	Agent->SetRegistered(false);
+
+	// 仅注销当前生效的 ActiveAgent 才拆 OwnedMappingContexts；
+	// 防止切换 Pawn 后旧 Pawn 延迟 EndPlay 把新 Pawn 刚加入的 IMC 误删。
+	if (ActiveAgent.Get() != Agent)
+	{
+		return;
+	}
+
+	ActiveAgent = nullptr;
 
 	UEnhancedInputLocalPlayerSubsystem* EnhancedInput = BoundEnhancedInput.Get();
 	if (!EnhancedInput)
@@ -293,16 +324,20 @@ void UEXInputSubsystem::UnregisterAgent(UEXPawnInputComponent* Agent)
 		return;
 	}
 
-	// 只移除"由我们加入"的 IMC；蓝图自己加的（如 SetupInput 里的 AddMappingContext）不动
-	for (const UInputMappingContext* Context : OwnedMappingContexts)
+	// 只移除"由当前 Agent 加入"的 IMC；蓝图自己加的不动
+	int32 Removed = 0;
+	for (const TObjectKey<const UInputMappingContext>& ContextKey : OwnedMappingContexts)
 	{
-		if (Context && EnhancedInput->HasMappingContext(Context))
+		if (const UInputMappingContext* Context = ContextKey.ResolveObjectPtr())
 		{
-			EnhancedInput->RemoveMappingContext(Context);
+			if (EnhancedInput->HasMappingContext(Context))
+			{
+				EnhancedInput->RemoveMappingContext(Context);
+				++Removed;
+			}
 		}
 	}
 
-	const int32 Removed = OwnedMappingContexts.Num();
 	OwnedMappingContexts.Reset();
 	RebuildActionSet();
 
@@ -419,7 +454,7 @@ void UEXInputSubsystem::UnbindFromController()
 
 	if (UEnhancedInputComponent* InputComp = BoundInputComponent.Get())
 	{
-		for (const TPair<const UInputAction*, FEXActionBindingSet>& Pair : Bindings)
+		for (const TPair<TObjectKey<const UInputAction>, FEXActionBindingSet>& Pair : Bindings)
 		{
 			const FEXActionBindingSet& Set = Pair.Value;
 			if (Set.Started)   { InputComp->RemoveBindingByHandle(Set.Started); }
@@ -455,12 +490,12 @@ void UEXInputSubsystem::RebuildActionSet()
 	// 5.8 里 UEnhancedPlayerInput::GetAppliedInputContextData() 是 protected，
 	// 只能用公开的 GetEnhancedActionMappingsView()；它在映射重建后才刷新，
 	// 所以 RebuildActionSet 还必须挂在 ControlMappingsRebuiltDelegate 上。
-	TSet<const UInputAction*> Wanted;
+	TSet<TObjectKey<const UInputAction>> Wanted;
 	for (const FEnhancedActionKeyMapping& Mapping : PlayerInput->GetEnhancedActionMappingsView())
 	{
 		if (Mapping.Action)
 		{
-			Wanted.Add(Mapping.Action);
+			Wanted.Add(TObjectKey<const UInputAction>(Mapping.Action));
 		}
 	}
 
@@ -476,17 +511,42 @@ void UEXInputSubsystem::RebuildActionSet()
 		if (Set.Triggered) { InputComp->RemoveBindingByHandle(Set.Triggered); }
 		if (Set.Canceled)  { InputComp->RemoveBindingByHandle(Set.Canceled); }
 		if (Set.Completed) { InputComp->RemoveBindingByHandle(Set.Completed); }
+
+		// 动作因 InputMode 过滤或 IMC 移除被解绑时，清掉残留按住值，避免切回后 IsHeld/GetValue 粘滞
+		CurrentValues.Remove(It.Key());
+		uint64 HeldPressSeq = 0;
+		if (PressSeqs.RemoveAndCopyValue(It.Key(), HeldPressSeq))
+		{
+			if (const UInputAction* Action = It.Key().ResolveObjectPtr())
+			{
+				FEXInputRecord CancelRec;
+				CancelRec.Action = Action;
+				CancelRec.Phase = ETriggerEvent::Canceled;
+				CancelRec.WallTime = FPlatformTime::Seconds();
+				CancelRec.Frame = GFrameCounter;
+				CancelRec.PressSeq = HeldPressSeq;
+				CancelRec.InputTag = ActiveAgent.IsValid() ? ActiveAgent->FindTagForAction(Action) : FGameplayTag();
+				Trace.Push(CancelRec);
+			}
+		}
+
 		It.RemoveCurrent();
 	}
 
-	for (const UInputAction* Action : Wanted)
+	for (const TObjectKey<const UInputAction>& ActionKey : Wanted)
 	{
-		if (Bindings.Contains(Action))
+		if (Bindings.Contains(ActionKey))
 		{
 			continue;
 		}
 
-		FEXActionBindingSet& Set = Bindings.Add(Action);
+		const UInputAction* Action = ActionKey.ResolveObjectPtr();
+		if (!Action)
+		{
+			continue;
+		}
+
+		FEXActionBindingSet& Set = Bindings.Add(ActionKey);
 		Set.Started   = InputComp->BindAction(Action, ETriggerEvent::Started,   this, &UEXInputSubsystem::OnActionStarted).GetHandle();
 		Set.Triggered = InputComp->BindAction(Action, ETriggerEvent::Triggered, this, &UEXInputSubsystem::OnActionTriggered).GetHandle();
 		Set.Canceled  = InputComp->BindAction(Action, ETriggerEvent::Canceled,  this, &UEXInputSubsystem::OnActionCanceled).GetHandle();
@@ -533,7 +593,7 @@ void UEXInputSubsystem::OnActionTriggered(const FInputActionInstance& Instance)
 	const UInputAction* Action = Instance.GetSourceAction();
 	if (Action)
 	{
-		CurrentValues.Add(Action, Instance.GetValue());
+		CurrentValues.Add(TObjectKey<const UInputAction>(Action), Instance.GetValue());
 	}
 }
 
@@ -555,6 +615,7 @@ void UEXInputSubsystem::HandleEdgeEvent(const FInputActionInstance& Instance, ET
 		return;
 	}
 
+	const TObjectKey<const UInputAction> ActionKey(Action);
 	FEXInputRecord Record;
 	Record.Action = Action;
 	Record.Phase = Phase;
@@ -562,7 +623,7 @@ void UEXInputSubsystem::HandleEdgeEvent(const FInputActionInstance& Instance, ET
 	Record.HeldSeconds = Instance.GetElapsedTime();
 	Record.WallTime = FPlatformTime::Seconds();
 	Record.Frame = GFrameCounter;
-	Record.PressSeq = (Phase == ETriggerEvent::Started) ? 0 : PressSeqs.FindRef(Action);
+	Record.PressSeq = (Phase == ETriggerEvent::Started) ? 0 : PressSeqs.FindRef(ActionKey);
 
 	// 经 ActiveAgent 的配置表把 IA 换成标签；没有 Agent 时为空
 	Record.InputTag = ActiveAgent.IsValid() ? ActiveAgent->FindTagForAction(Action) : FGameplayTag();
@@ -584,13 +645,13 @@ void UEXInputSubsystem::HandleEdgeEvent(const FInputActionInstance& Instance, ET
 
 	if (Phase == ETriggerEvent::Started)
 	{
-		CurrentValues.Add(Action, Record.Value);
-		PressSeqs.Add(Action, Record.Seq);
+		CurrentValues.Add(ActionKey, Record.Value);
+		PressSeqs.Add(ActionKey, Record.Seq);
 	}
 	else
 	{
-		CurrentValues.Remove(Action);
-		PressSeqs.Remove(Action);
+		CurrentValues.Remove(ActionKey);
+		PressSeqs.Remove(ActionKey);
 	}
 
 	// BlockAll：记录结局为“被屏蔽”，不分发（方案 §4.4.4）
@@ -637,7 +698,7 @@ FInputActionValue UEXInputSubsystem::GetValue(const FGameplayTag& InputTag) cons
 		return FInputActionValue();
 	}
 
-	if (const FInputActionValue* Found = CurrentValues.Find(Action))
+	if (const FInputActionValue* Found = CurrentValues.Find(TObjectKey<const UInputAction>(Action)))
 	{
 		return *Found;
 	}
@@ -653,7 +714,7 @@ FVector2D UEXInputSubsystem::GetValue2D(const FGameplayTag& InputTag) const
 		return FVector2D::ZeroVector;
 	}
 
-	if (const FInputActionValue* Found = CurrentValues.Find(Action))
+	if (const FInputActionValue* Found = CurrentValues.Find(TObjectKey<const UInputAction>(Action)))
 	{
 		if (Found->GetValueType() == EInputActionValueType::Axis2D)
 		{

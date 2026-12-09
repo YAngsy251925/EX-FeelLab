@@ -8,7 +8,8 @@ void UFeelAttributeSet::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
-	// 只复制给拥有者（自己看自己的血）；GameplayCue 另走 Mixed 模式的最小通道
+	// 全员复制（COND_None）：己方 HUD 与联机对手/队友血条、气槽读数均可直接观测；
+	// 若后续 PvP 需要隐藏对手气槽，可将 Qi/MaxQi 改为 COND_OwnerOnly。
 	DOREPLIFETIME_CONDITION_NOTIFY(UFeelAttributeSet, Health, COND_None, REPNOTIFY_Always);
 	DOREPLIFETIME_CONDITION_NOTIFY(UFeelAttributeSet, MaxHealth, COND_None, REPNOTIFY_Always);
 	DOREPLIFETIME_CONDITION_NOTIFY(UFeelAttributeSet, Qi, COND_None, REPNOTIFY_Always);
@@ -61,15 +62,11 @@ void UFeelAttributeSet::NotifyQiChanged(float OldValue, AActor* Instigator)
 	OnQiChanged.Broadcast(GetQi(), OldValue, Instigator);
 }
 
-void UFeelAttributeSet::PreAttributeChange(const FGameplayAttribute& Attribute, float& NewValue)
+void UFeelAttributeSet::ClampAttribute(const FGameplayAttribute& Attribute, float& NewValue) const
 {
-	Super::PreAttributeChange(Attribute, NewValue);
-
 	if (Attribute == GetHealthAttribute())
 	{
-		// 此刻 GetHealth() 还是改动前的值：记下来给 PostGameplayEffectExecute 广播用
-		PendingOldHealth = GetHealth();
-		NewValue = FMath::Clamp(NewValue, 0.f, GetMaxHealth());
+		NewValue = FMath::Clamp(NewValue, 0.f, FMath::Max(0.f, GetMaxHealth()));
 	}
 	else if (Attribute == GetMaxHealthAttribute())
 	{
@@ -77,10 +74,7 @@ void UFeelAttributeSet::PreAttributeChange(const FGameplayAttribute& Attribute, 
 	}
 	else if (Attribute == GetQiAttribute())
 	{
-		// 记录改动前值给广播用；钳制到 [0, MaxQi]
-		PendingOldQi = GetQi();
-		const float MaxQiValue = GetMaxQi();
-		NewValue = FMath::Clamp(NewValue, 0.f, MaxQiValue > 0.f ? MaxQiValue : FMath::Max(0.f, MaxQiValue));
+		NewValue = FMath::Clamp(NewValue, 0.f, FMath::Max(0.f, GetMaxQi()));
 	}
 	else if (Attribute == GetMaxQiAttribute())
 	{
@@ -88,34 +82,76 @@ void UFeelAttributeSet::PreAttributeChange(const FGameplayAttribute& Attribute, 
 	}
 }
 
+void UFeelAttributeSet::PreAttributeChange(const FGameplayAttribute& Attribute, float& NewValue)
+{
+	Super::PreAttributeChange(Attribute, NewValue);
+	ClampAttribute(Attribute, NewValue);
+
+	// 降低上限时同步压回当前值，防止出现 Current > Max 的非法态
+	if (Attribute == GetMaxHealthAttribute() && GetHealth() > NewValue)
+	{
+		SetHealth(NewValue);
+	}
+	else if (Attribute == GetMaxQiAttribute() && GetQi() > NewValue)
+	{
+		SetQi(NewValue);
+	}
+}
+
+void UFeelAttributeSet::PreAttributeBaseChange(const FGameplayAttribute& Attribute, float& NewValue) const
+{
+	Super::PreAttributeBaseChange(Attribute, NewValue);
+	ClampAttribute(Attribute, NewValue);
+}
+
 void UFeelAttributeSet::PostGameplayEffectExecute(const FGameplayEffectModCallbackData& Data)
 {
 	Super::PostGameplayEffectExecute(Data);
 
+	AActor* Instigator = Data.EffectSpec.GetContext().GetOriginalInstigator();
+
 	if (Data.EvaluatedData.Attribute == GetHealthAttribute())
 	{
-		const float OldValue = PendingOldHealth >= 0.f ? PendingOldHealth : GetHealth();
-		SetHealth(FMath::Clamp(GetHealth(), 0.f, GetMaxHealth()));
+		// 基于本次评估后的最终值与实际 Delta 反推改动前值，避免单字段缓存在回调重入时被覆盖
+		const float ClampedNew = FMath::Clamp(GetHealth(), 0.f, FMath::Max(0.f, GetMaxHealth()));
+		const float OldValue = FMath::Clamp(ClampedNew - Data.EvaluatedData.Magnitude, 0.f, FMath::Max(0.f, GetMaxHealth()));
+		SetHealth(ClampedNew);
 
-		AActor* Instigator = Data.EffectSpec.GetContext().GetOriginalInstigator();
 		UE_LOG(LogTemp, Display, TEXT("[FeelAttribute] GE 管线结算：HP %.1f -> %.1f / %.1f"),
-			OldValue, GetHealth(), GetMaxHealth());
-		PendingOldHealth = -1.f;
-		OnHealthChanged.Broadcast(GetHealth(), OldValue, Instigator);
+			OldValue, ClampedNew, GetMaxHealth());
+		OnHealthChanged.Broadcast(ClampedNew, OldValue, Instigator);
 	}
 	else if (Data.EvaluatedData.Attribute == GetMaxHealthAttribute())
 	{
-		OnMaxHealthChanged.Broadcast(GetMaxHealth(), 0.f, Data.EffectSpec.GetContext().GetOriginalInstigator());
+		const float NewMax = FMath::Max(0.f, GetMaxHealth());
+		SetMaxHealth(NewMax);
+		if (GetHealth() > NewMax)
+		{
+			const float OldHp = GetHealth();
+			SetHealth(NewMax);
+			OnHealthChanged.Broadcast(NewMax, OldHp, Instigator);
+		}
+		const float OldMax = FMath::Max(0.f, NewMax - Data.EvaluatedData.Magnitude);
+		OnMaxHealthChanged.Broadcast(NewMax, OldMax, Instigator);
 	}
 	else if (Data.EvaluatedData.Attribute == GetQiAttribute())
 	{
-		const float OldValue = PendingOldQi >= 0.f ? PendingOldQi : GetQi();
-		SetQi(FMath::Clamp(GetQi(), 0.f, GetMaxQi()));
-		PendingOldQi = -1.f;
-		OnQiChanged.Broadcast(GetQi(), OldValue, Data.EffectSpec.GetContext().GetOriginalInstigator());
+		const float ClampedNew = FMath::Clamp(GetQi(), 0.f, FMath::Max(0.f, GetMaxQi()));
+		const float OldValue = FMath::Clamp(ClampedNew - Data.EvaluatedData.Magnitude, 0.f, FMath::Max(0.f, GetMaxQi()));
+		SetQi(ClampedNew);
+		OnQiChanged.Broadcast(ClampedNew, OldValue, Instigator);
 	}
 	else if (Data.EvaluatedData.Attribute == GetMaxQiAttribute())
 	{
-		OnMaxQiChanged.Broadcast(GetMaxQi(), 0.f, Data.EffectSpec.GetContext().GetOriginalInstigator());
+		const float NewMax = FMath::Max(0.f, GetMaxQi());
+		SetMaxQi(NewMax);
+		if (GetQi() > NewMax)
+		{
+			const float OldQi = GetQi();
+			SetQi(NewMax);
+			OnQiChanged.Broadcast(NewMax, OldQi, Instigator);
+		}
+		const float OldMax = FMath::Max(0.f, NewMax - Data.EvaluatedData.Magnitude);
+		OnMaxQiChanged.Broadcast(NewMax, OldMax, Instigator);
 	}
 }

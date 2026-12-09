@@ -165,17 +165,17 @@ struct EX_API FCombatMoveRow : public FTableRowBase
 	TSoftClassPtr<UGameplayEffect> QiEffectOverride;
 
 	/**
-	 * 攻击期间的转向速率倍率（1 = 不限速）。半承诺型（魂系）的关键：
-	 * 只压移动会显得"滑"，压住转向才显得"稳"。经验区间 0.3–0.5。
+	 * [已废弃] 早期 C++ 朝向接管方案残留字段，代码已无引用。
+	 * 当前朝向由 CMC 唯一负责，攻击期锁向由蓝图守卫读 IsRotationLocked() 控制。
+	 * 保留列以兼容现有 DT_CombatMoves 资产反序列化，后续清表后移除。
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "6.移动", meta = (ClampMin = "0", ClampMax = "1"))
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "6.移动|Deprecated", meta = (ClampMin = "0", ClampMax = "1"))
 	float TurnRateScale = 0.4f;
 
 	/**
-	 * 前摇瞄准的基准角速度（度/秒）。实际速率 = TurnDegPerSec × TurnRateScale。
-	 * 之前硬编码在代码里（180 × 0.4 = 72°/s，偏慢），现在可每招单独调。
+	 * [已废弃] 同上，代码已无引用。
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "6.移动", meta = (ClampMin = "1"))
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "6.移动|Deprecated", meta = (ClampMin = "1"))
 	float TurnDegPerSec = 180.f;
 
 	/**

@@ -64,10 +64,15 @@ void AEXSandboxCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 UAbilitySystemComponent* AEXSandboxCharacter::GetAbilitySystemComponent() const
 {
-	// 顺着 Controller -> PlayerState 拿 ASC；玩家 Pawn 才有
+	// 直接经 Pawn::GetPlayerState() 获取：联机 SimulatedProxy 上 GetController() 恒为空，
+	// 但 PlayerState 会复制到所有客户端，确保他人视角也能拿 ASC / 播 GameplayCue / 读属性。
+	if (const AEXPlayerState* State = GetPlayerState<AEXPlayerState>())
+	{
+		return State->GetAbilitySystemComponent();
+	}
 	if (const APlayerController* PC = Cast<APlayerController>(GetController()))
 	{
-		if (AEXPlayerState* State = PC->GetPlayerState<AEXPlayerState>())
+		if (const AEXPlayerState* State = PC->GetPlayerState<AEXPlayerState>())
 		{
 			return State->GetAbilitySystemComponent();
 		}
@@ -96,13 +101,14 @@ UFeelAttributeSet* AEXSandboxCharacter::GetFeelAttributeSet() const
 
 void AEXSandboxCharacter::RefreshAbilityActorInfo()
 {
-	APlayerController* PC = Cast<APlayerController>(GetController());
-	if (!PC)
+	AEXPlayerState* State = GetPlayerState<AEXPlayerState>();
+	if (!State)
 	{
-		return;
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			State = PC->GetPlayerState<AEXPlayerState>();
+		}
 	}
-
-	AEXPlayerState* State = PC->GetPlayerState<AEXPlayerState>();
 	if (!State)
 	{
 		return;

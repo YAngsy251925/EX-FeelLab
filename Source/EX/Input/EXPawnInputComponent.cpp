@@ -26,6 +26,7 @@ void UEXPawnInputComponent::BeginPlay()
 	}
 
 	Pawn->ReceiveControllerChangedDelegate.AddDynamic(this, &UEXPawnInputComponent::OnOwnerControllerChanged);
+	RefreshConfigCache();
 
 	// 组件在 Possess 之后才添加时，这里已经能拿到控制器
 	if (AController* Controller = Pawn->GetController())
@@ -56,8 +57,9 @@ void UEXPawnInputComponent::OnOwnerControllerChanged(APawn* Pawn, AController* O
 	{
 		TryRegisterNow();
 	}
-	else if (!NewController)
+	else
 	{
+		// 失去控制器或切为非本地控制器（如 AI 接管）时一律注销
 		UnregisterFromSubsystem();
 	}
 }
@@ -123,34 +125,92 @@ void UEXPawnInputComponent::ReceiveInputEvent(const FEXInputEvent& Event)
 	}
 }
 
-void UEXPawnInputComponent::GetAllConfigs(TArray<const UEXInputConfig*>& OutConfigs) const
+void UEXPawnInputComponent::RefreshConfigCache()
 {
-	OutConfigs.Reset();
+	CachedConfigs.Reset();
+	CachedTagToActions.Reset();
+	CachedActionToTag.Reset();
 
 	if (const UEXInputConfig* Default = DefaultInputConfig.LoadSynchronous())
 	{
-		OutConfigs.AddUnique(Default);
+		CachedConfigs.AddUnique(Default);
 	}
 
 	for (const TObjectPtr<UEXInputConfig>& Config : AdditionalInputConfigs)
 	{
 		if (Config)
 		{
-			OutConfigs.AddUnique(Config.Get());
+			CachedConfigs.AddUnique(Config.Get());
+		}
+	}
+
+	for (const TObjectPtr<const UEXInputConfig>& ConfigPtr : CachedConfigs)
+	{
+		const UEXInputConfig* Config = ConfigPtr.Get();
+		if (!Config)
+		{
+			continue;
+		}
+
+		for (const FEXInputActionEntry& Entry : Config->Actions)
+		{
+			const UInputAction* Action = Entry.InputAction.Get();
+			if (!Action || !Entry.InputTag.IsValid())
+			{
+				continue;
+			}
+
+			TArray<TWeakObjectPtr<const UInputAction>>& ActionList = CachedTagToActions.FindOrAdd(Entry.InputTag);
+			ActionList.AddUnique(Action);
+
+			const TObjectKey<const UInputAction> ActionKey(Action);
+			if (!CachedActionToTag.Contains(ActionKey))
+			{
+				CachedActionToTag.Add(ActionKey, Entry.InputTag);
+			}
+		}
+	}
+
+	bConfigCacheValid = true;
+}
+
+void UEXPawnInputComponent::EnsureConfigCache() const
+{
+	if (!bConfigCacheValid)
+	{
+		const_cast<UEXPawnInputComponent*>(this)->RefreshConfigCache();
+	}
+}
+
+void UEXPawnInputComponent::GetAllConfigs(TArray<const UEXInputConfig*>& OutConfigs) const
+{
+	EnsureConfigCache();
+	OutConfigs.Reset(CachedConfigs.Num());
+	for (const TObjectPtr<const UEXInputConfig>& Config : CachedConfigs)
+	{
+		if (Config)
+		{
+			OutConfigs.Add(Config.Get());
 		}
 	}
 }
 
 const UInputAction* UEXPawnInputComponent::FindActionForTag(const FGameplayTag& InputTag) const
 {
-	TArray<const UEXInputConfig*> Configs;
-	GetAllConfigs(Configs);
-
-	for (const UEXInputConfig* Config : Configs)
+	if (!InputTag.IsValid())
 	{
-		if (const UInputAction* Action = Config->FindActionForTag(InputTag))
+		return nullptr;
+	}
+
+	EnsureConfigCache();
+	if (const TArray<TWeakObjectPtr<const UInputAction>>* List = CachedTagToActions.Find(InputTag))
+	{
+		for (const TWeakObjectPtr<const UInputAction>& WeakAction : *List)
 		{
-			return Action;
+			if (const UInputAction* Action = WeakAction.Get())
+			{
+				return Action;
+			}
 		}
 	}
 
@@ -160,17 +220,21 @@ const UInputAction* UEXPawnInputComponent::FindActionForTag(const FGameplayTag& 
 void UEXPawnInputComponent::FindAllActionsForTag(const FGameplayTag& InputTag, TArray<const UInputAction*>& OutActions) const
 {
 	OutActions.Reset();
-
-	TArray<const UEXInputConfig*> Configs;
-	GetAllConfigs(Configs);
-
-	for (const UEXInputConfig* Config : Configs)
+	if (!InputTag.IsValid())
 	{
-		TArray<const UInputAction*> Found;
-		Config->FindAllActionsForTag(InputTag, Found);
-		for (const UInputAction* Action : Found)
+		return;
+	}
+
+	EnsureConfigCache();
+	if (const TArray<TWeakObjectPtr<const UInputAction>>* List = CachedTagToActions.Find(InputTag))
+	{
+		OutActions.Reserve(List->Num());
+		for (const TWeakObjectPtr<const UInputAction>& WeakAction : *List)
 		{
-			OutActions.AddUnique(Action);
+			if (const UInputAction* Action = WeakAction.Get())
+			{
+				OutActions.Add(Action);
+			}
 		}
 	}
 }
@@ -182,16 +246,10 @@ FGameplayTag UEXPawnInputComponent::FindTagForAction(const UInputAction* Action)
 		return FGameplayTag();
 	}
 
-	TArray<const UEXInputConfig*> Configs;
-	GetAllConfigs(Configs);
-
-	for (const UEXInputConfig* Config : Configs)
+	EnsureConfigCache();
+	if (const FGameplayTag* Tag = CachedActionToTag.Find(TObjectKey<const UInputAction>(Action)))
 	{
-		const FGameplayTag Tag = Config->FindTagForAction(Action);
-		if (Tag.IsValid())
-		{
-			return Tag;
-		}
+		return *Tag;
 	}
 
 	return FGameplayTag();

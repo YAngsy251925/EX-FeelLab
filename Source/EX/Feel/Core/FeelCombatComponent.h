@@ -168,10 +168,20 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Feel")
 	int32 GetCurrentMoveFrame() const { return bMoveActive ? CurrentFrame : -1; }
 
+	/** 本段招式起手时锁定的朝向（yaw）。供角色层/诊断使用 */
 	UFUNCTION(BlueprintPure, Category = "Feel")
-	/** 本段招式起手时锁定的朝向（yaw）。供角色层的帧末朝向回写使用 */
 	float GetLockedYaw() const { return LockedYaw; }
+
+	/** 当前是否处于招式执行中 */
+	UFUNCTION(BlueprintPure, Category = "Feel")
 	bool IsMoveActive() const { return bMoveActive; }
+
+	/**
+	 * 朝向是否应被战斗层锁定（供角色蓝图 UpdateRotation_PreCMC 做单一守卫，
+	 * 将"攻击期禁止跟随相机转向"与动画资产是否勾选 RootMotion 彻底解耦）。
+	 */
+	UFUNCTION(BlueprintPure, Category = "Feel")
+	bool IsRotationLocked() const { return bMoveActive; }
 
 	/** 任意一段招式开始时广播（ExecuteMove 里触发，同帧、出招后） */
 	UPROPERTY(BlueprintAssignable, Category = "Feel")
@@ -301,8 +311,8 @@ protected:
 
 private:
 	// ---- 仲裁：顿帧缓冲 + 招式分段判定（Buffer 窗口已拆除：严格按 FeelSegment 分段）----
-	/** 真正出招；招式行不存在时返回 false（调用方记拒绝，保持守恒式成立） */
-	bool ExecuteMove(const FGameplayTag& MoveTag, const FFeelInputIntent& Intent);
+	/** 真正出招；门禁失败或招式行不存在时**不改动现有招式状态**并返回 false，由调用方统一记拒绝以维持守恒式 */
+	bool ExecuteMove(const FGameplayTag& MoveTag, const FFeelInputIntent& Intent, FString* OutRejectReason = nullptr);
 	void BufferEdge(const FFeelInputIntent& Intent, const TCHAR* Source);
 	void Redeem(const FCombatWindowState& State);
 	bool RedeemAtMoveEnd();
