@@ -1,0 +1,56 @@
+# CHANGELOG — EX UI 系统(每次改动记录)
+
+> 约定(2026-09-29 定):本工程一切新文件/类/资产命名用 **EX** 前缀,**禁用 My** 前缀。
+> 引擎知识(CommonUI/Lyra 锚点、纠错记录)只读参照 `C:/UEProject/LyraStarterGame/HANDOFF-MYUI.md`,不回写。
+
+> **2026-12-05 事故记录**：本文件在当日 22:51 被 agent 的"整文件重写"误截断，原有约 430 行历史中
+> (33) 及更早的条目（约 380 行）未能恢复。下面 (36)(35) 为逐字保留，(34) 只保留了标题与部分正文。
+> 若本机有卷影副本 / OneDrive 历史版本，请优先从那里恢复完整文件。
+
+## 2026-12-05 — P2 收尾（删路由器 + 静默分支补日志）
+
+- **删除**：`Feel/Input/FeelInputRouter.h/.cpp` 移出源码（`Saved/Backup/InputV3/P2/Removed/`）；`FeelCombatComponent` 清掉 include、前向声明、`InputRouter` 成员、`CVarInputSource`（`Feel.Input.Source`）、`BeginPlay` 旧分支、`EndPlay` 退订、`ResolveWorldMoveDir`/`ResolveRawMoveInput` 旧分支、`DebugInjectAttack` 开关判断。
+- **补日志（D-07 静默失败）**：`OnInputIntent` 两处只计数不打日志的拒绝分支现在各打一条 Display——`[FeelCombat] 起手被拒：%s（没有匹配到可起手的招，第 %d 帧）`、`[FeelCombat] 取消被拒：%s 第 %d 帧（窗口内没有匹配该输入的招）`。起因：A2-1 开局连按里 11 次按下列 3 出招 + 7 拒绝 + 1 次无任何结局。
+- **审计**：`NewObject<UInputAction>` / `NewObject<UInputMappingContext>` 在 Source 下 0 处；`AddMappingContext(` 只剩子系统 1 处 + 4 个控制器类各 2 处（P5 处理）；Source 下无 `FeelInputRouter` / `Feel.Input.Source` 引用。
+- **验证**：`EXIT=0` / `Result: Succeeded`；收尾版 PIE `已注册 Agent（配置 1 份，新增 IMC 2 个）` + `动作集合重建：绑定 21`，`LogEXInput` 的 Warning/Error 均为 0。
+- **已知遗留**：`SandboxCharacter_CMC` 的 CDO 仍序列化一个旧的 `InputAgent` 子对象，重启后仍会打 `LogLinker: Warning: Unable to load InputAgent … because its class (EXInputAgentComponent) does not exist`。功能无影响（C++ 构造函数在新实例上重建 `UEXPawnInputComponent`，注册与绑定正常）；`compile_blueprint + save_assets` 清不掉，需要在蓝图 Components 面板删除该条目，或接受这条无害警告。
+
+## 2026-12-05 — P2 归属与分发（代码部分）
+
+- **新增**：`Input/EXInputConfig.h/.cpp`（InputTag↔IA 两张表 + IMC/优先级）、`Input/EXPawnInputComponent.h/.cpp`（Pawn 级声明与注册、同帧监听分发）。
+- **子系统**：新增 `RegisterAgent`/`UnregisterAgent`（只移除自己加的 IMC）、`ActiveAgent` 分发、`GetValue2D`；边沿事件现在会带着 `InputTag` 同步交给监听者。
+- **战斗层**：`UFeelCombatComponent` 增加 `OnInputEvent` 适配层（`FEXInputEvent` → `FFeelInputIntent`，只消费 Started）；`BeginPlay` 按 `Feel.Input.Source` 选择 Agent 或旧路由器；`ResolveWorldMoveDir`/`ResolveRawMoveInput` 按同一开关读子系统或路由器；`DebugInjectAttack` 改走 `InjectInputForAction`（失败回退直接构造意图）。
+- **沙盒角色**：`AEXSandboxCharacter` 构造时创建 `InputAgent`，`DefaultInputConfig` 指向 `/Game/Input/IC_Sandbox`。
+- **删除**：`UGameHelperStatics::GetMoveInputScale`（内部转发到组件方法，蓝图无引用）。
+- **编译**：`EXIT=0`，`Result: Succeeded`，仅引擎自带 `GetMovementBase` 弃用警告。
+- **回滚**：`Feel.Input.Source 0` 回到旧路由器（不用重编译）；备份在 `Saved/Backup/InputV3/P2/`（13 个文件）。
+- **待办（同一轮必须一起做）**：建 `/Game/Input/IA_Feel_Light`、`IA_Feel_Heavy`、`IA_Feel_Dodge`、`IMC_Feel`、`IC_Sandbox`；删 `SandboxCharacter_CMC` SetupInput 里的 `AddMappingContext(IMC_Sandbox)` 节点并编译保存蓝图。资产未建之前不要进 PIE（左键/Shift 打不出招）。
+
+## 2026-12-05 — P0 基线 + P1 输入时间轴（EX 输入架构 v3）
+
+- **P0（无改动，只观测）**：5 次 PIE，结果写回 `Docs/交接_输入架构与帧数据_2026-12-05.md` §3。关键实测：玩家挂载各 1 次；`Attack.Light` 39 次全为「总 30 帧」；无通知回退 3 条；顿帧缓冲 4 组成对（意图已缓冲→第 11/13 帧兑现），过期 0；取消窗口外拒绝 86 条；`Feel.CodeMoveLock 0` 位移 339/483 cm、`1` 为 5.11 cm；27 个蓝图图里 4 个 `AddMovementInput` 的 `bForce` 全 false；`t.MaxFPS` 可用。
+- **文档纠错**：`SandboxCharacter_CMC` 父类已是 `AEXSandboxCharacter`（交接 §0/§5 待办 1 过时）；站架不是坏的，`DefaultGame.ini:10 CombatStance=0` 主动关闭。
+- **P1 新增**（`Source/EX/Input/`，不改任何现有文件）：`EXInputTags`（17 个原生标签）、`EXInputTypes`（记录/事件/结局/句柄/监听者）、`EXInputTrace`（256 槽环形时间轴）、`EXInputSubsystem`（`PlayerControllerChanged` 绑/解绑、动作集合重建、四个边沿处理、`EX.Input.Trace`、`EX.Input.DumpMappings`）。
+- **编译修**：5.8 的 `UEnhancedPlayerInput::GetAppliedInputContextData()` 是 protected（`EnhancedPlayerInput.h:148` 之后），改用公开的 `GetEnhancedActionMappingsView()`（`:146`），并把 `RebuildActionSet` 同时挂到 `ControlMappingsRebuiltDelegate`；方案 §4.4.1 第 1 步与附录 A 第 16 行已同步修正。
+- **运行验证**：PIE 里绑定日志 `动作=0`（IMC 尚未加入），第 182 帧 `IMC_Sandbox`/`IMC_Feel` 加入 + `控制映射已重建` 后 `动作集合重建：绑定 21，可用 21`——没有任何轮询。
+- **A1 验收**：A1-1/2/3/4/6 通过（`#1 IA_Feel_Light Started→#2 Completed`；`#5 IA_Sprint` 与 `#6 IA_Feel_Dodge` 同帧 49575；`#97 IA_Move Started→#102 Completed 按住=0.667`；Seq 连续、帧单调）。A1-5 部分：出招/拒绝/位移形态一致，顿帧缓冲与移动取消无样本。
+- **待办**：P0 未证三项（开局 10 连按、`t.MaxFPS` 60/120、多窗口）。
+
+## 2026-10-11(36)— GitHub 发布完成:YAngsy251925/UiFocusDebugger v1.0.0 上线
+
+- **发布**:https://github.com/YAngsy251925/UiFocusDebugger 公开仓库+main 推送(2 提交)+topics(unreal-engine/unreal-engine-5/debugging-tools/umg/commonui/ai-agents/gamepad)+**v1.0.0 Release**(完整英文发布说明)。LICENSE 版权人与 .uplugin CreatedBy/CreatedByURL 均填 GitHub 身份。
+- **gh 认证链坑(全程实录)**:①用户给的 token 只有 repo scope,`gh auth login` 拒收(强制要求 read:org)→**GH_TOKEN 环境变量绕过**,api 调用全通;②`gh repo create --push` 的 git push 阶段 "Connection was reset"(直连被重置)→**本地代理 127.0.0.1:7897 单次 `-c http.proxy` 注入**(不动全局配置);③git push 不认 GH_TOKEN→**token 注入 URL 的 insteadOf 单次参数**推送成功,推送后核实 token 未残留任何 config。
+- **安全事项**:**用户在对话里贴了明文 token——已提醒发布后撤销**;建议到 github.com/settings/tokens 删掉重建 30 天新 token 供下次推送用(或届时重新走一次授权流)。
+- **待办**:①PIE 回归(反射桥信息栏验证)仍未做——首个 issue 前建议完成;②真实 PIE 叠加层截图可补进 README 顶部(现无图)。
+
+## 2026-10-11(35)— 发布渠道决策:放弃 Fab 改 GitHub;插件仓库初始化
+
+- **用户决策**:不在 Fab 上架(免税务/协议流程),改 GitHub 公开仓库发布。Fab 物料(listing 文案/封面占位/源码 zip)保留在 D:/ZcodeUEProject/UiFocusDebuggerPublish/ 备用。
+- **仓库**:`SharedPlugins/UiFocusDebugger` git init(main 分支)+ 首个提交 21 文件(.gitignore 生效,Binaries/Intermediate 不入库);README License 节 TBD→MIT。
+- **待办**:用户终端跑 `gh auth login`(交互式,agent 环境跑不了)→ agent 取用户名填 LICENSE 版权人/.uplugin VendorName → `gh repo create UiFocusDebugger --public --source . --push` + 设置 description/topics。
+
+## 2026-10-11(34)— RunUAT BuildPlugin 裸环境打包通过(=Fab 审核场景实测),修三个潜伏包含问题（**仅存片段**）
+
+- **里程碑**:`RunUAT.bat BuildPlugin`(powershell 调用)在无工程上下文、**非 unity 编译**、无 CommonUI 的裸环境 BUILD SUCCESSFUL,产物落 `D:/ZcodeUEProject/UiFocusDebuggerPackage/`(Binaries+Intermediate+Source+uplugin)。这同时是"零插件依赖"合规主张的实证。
+
+<!-- 以下为 (34) 之后丢失的历史条目：(33) 市场合规…、(32) 发布审查落地…、(31) 及更早，约 380 行。 -->

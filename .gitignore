@@ -1,0 +1,39 @@
+# Unreal Engine generated & local files
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+Build/
+
+# Plugin binaries & intermediates
+Plugins/*/Binaries/
+Plugins/*/Intermediate/
+Plugins/*/Saved/
+
+# Binary content assets (4.1GB+ including third-party animation/character packs)
+Content/
+
+# IDE & project files
+.vs/
+.idea/
+.vscode/
+*.sln
+*.slnx
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+*.DotSettings.user
+.vsconfig
+
+# Local tool / AI / MCP config
+.mcp.json
+opencode.json
+Config/EditorPerProjectUserSettings.ini
+
+# OS & logs
+.DS_Store
+Thumbs.db
+*.log
+*.tmp

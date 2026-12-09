@@ -1,0 +1,8 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#include "UI/EXUITags.h"
+
+UE_DEFINE_GAMEPLAY_TAG(TAG_EX_UI_LAYER_GAME, "UI.Layer.Game");
+UE_DEFINE_GAMEPLAY_TAG(TAG_EX_UI_LAYER_GAMEMENU, "UI.Layer.GameMenu");
+UE_DEFINE_GAMEPLAY_TAG(TAG_EX_UI_LAYER_MENU, "UI.Layer.Menu");
+UE_DEFINE_GAMEPLAY_TAG(TAG_EX_UI_LAYER_MODAL, "UI.Layer.Modal");
