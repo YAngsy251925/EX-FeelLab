@@ -7,6 +7,16 @@
 > (33) 及更早的条目（约 380 行）未能恢复。下面 (36)(35) 为逐字保留，(34) 只保留了标题与部分正文。
 > 若本机有卷影副本 / OneDrive 历史版本，请优先从那里恢复完整文件。
 
+## 2026-12-10 — Git 建仓 + 3C/输入/GAS 架构审查与缺陷修复 + 面试展示方案升级
+
+- **Git 建仓**：初始化 `EX` 仓库并推送至 Public 仓 `https://github.com/YAngsy251925/EX-FeelLab`（排除 4.1GB 第三方二进制资产与本机 MCP/IDE 配置）。
+- **战斗仲裁修复（`FeelCombatComponent`）**：`ExecuteMove` 重构为“Phase 1 全量只读门禁 → Phase 2 状态切换与蒙太奇播放”，修复连段气不足时腰斩当前轻击与双倍递增 `RejectedIntentCount` 破坏 G4 守恒式的阻断缺陷；接入 `UFeelFocusComponent::GetAimDirection()` 闭合锁定瞄准 3C 链路；暴露 `BlueprintPure` `IsRotationLocked()` / `IsMoveActive()` 解耦动画 RootMotion；清除 `Feel.DiagRotation` 临时刷屏日志。
+- **输入层硬化（`EXInputSubsystem` / `EXPawnInputComponent`）**：修复 `BlockMove`/`UnblockMove` 引用计数错位导致的永久锁移动 bug；`PopInputMode` 增加句柄防重放校验；`RebuildActionSet` 解绑清理 `CurrentValues`/`PressSeqs` 并补发 `Canceled` 边沿，内部表统一改用 `TObjectKey` 防 GC 悬空；`RegisterAgent`/`UnregisterAgent` 隔离 `ActiveAgent` 归属；`EXPawnInputComponent` 增加配置与双向查找缓存并覆盖切换至非本地控制器注销。
+- **GAS 与联机前置硬化（`EXPlayerState` / `EXSandboxCharacter` / `FeelAttributeSet` / `FeelQiComponent`）**：`EXSandboxCharacter` 改经 `GetPlayerState()` 取 ASC 支持 SimulatedProxy；`AEXPlayerState` 提频至 `100Hz` 并统一初始化/钳制 `Qi`；`FeelAttributeSet` 补 `PreAttributeBaseChange`、降上限同步钳制与重入安全广播；`FeelQiComponent` 关闭每帧 Tick（事件驱动刷新调试 HUD）、增加 `FPredictionKey` 权威校验并严谨化 `ResolveEffectMagnitude`。
+- **其他**：修复 `EXHud.cpp` 在 Unity Build 下的 `TAG_EX_UI_LAYER_MENU` 重复定义；标记 `FeelTableRows.h` 零引用僵尸列 `TurnRateScale`/`TurnDegPerSec` 为 Deprecated。
+- **验证**：UBT `EXEditor Win64 Development -NoHotReload -DisableUnity` 212/212 全部通过（`Result: Succeeded`）。
+- **文档升级**：新增 `README.md` 与 `Docs/EX_3C与动作战斗架构总览_v1.md`，修订 `FEEL_LAB_气与资源架构_v1.md`（v1.1）与 `EX_输入架构_v3_统一输入框架_技术方案.md`（v3.1）。
+
 ## 2026-12-05 — P2 收尾（删路由器 + 静默分支补日志）
 
 - **删除**：`Feel/Input/FeelInputRouter.h/.cpp` 移出源码（`Saved/Backup/InputV3/P2/Removed/`）；`FeelCombatComponent` 清掉 include、前向声明、`InputRouter` 成员、`CVarInputSource`（`Feel.Input.Source`）、`BeginPlay` 旧分支、`EndPlay` 退订、`ResolveWorldMoveDir`/`ResolveRawMoveInput` 旧分支、`DebugInjectAttack` 开关判断。
