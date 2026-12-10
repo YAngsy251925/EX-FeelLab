@@ -32,11 +32,15 @@
 #include "Misc/Paths.h"
 
 #include "Feel/FeelTypes.h"
+#include "AbilitySystemComponent.h"
+#include "AbilitySystemInterface.h"
+#include "Character/EXCharacterMovementComponent.h"
 
 #include "Input/EXPawnInputComponent.h"
 #include "Input/EXInputSubsystem.h"
 #include "Input/EXInputTags.h"
 #include "Input/EXInputTypes.h"
+#include "Feel/Combat/FeelGameplayTags.h"
 #include "Feel/Combat/FeelQiComponent.h"
 
 #include "Feel/Combat/WindowEvaluator.h"
@@ -250,8 +254,16 @@ void UFeelCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	// 输入层生命周期由 Pawn 组件与子系统自己管；这里只丢掉引用，监听者捕获的是弱指针
 	InputAgent = nullptr;
 
-	// 组件销毁时把位移锁还回去，避免带着 BlockMove 句柄退出（重生角色会一直忽略移动输入）
+	// 组件销毁时归还位移锁、CMC 策略与全部 ASC 3C 状态标签
 	RestoreMovementPolicy();
+	if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
+	{
+		if (UEXCharacterMovementComponent* ExCMC = Cast<UEXCharacterMovementComponent>(Character->GetCharacterMovement()))
+		{
+			ExCMC->PopMovementPolicy(TEXT("FeelDodge"));
+		}
+	}
+	ClearAllCombatStateTags();
 
 	Super::EndPlay(EndPlayReason);
 }
@@ -841,16 +853,25 @@ void UFeelCombatComponent::UpdateMovementPolicy()
 		return;
 	}
 
+	const bool bJustActivated = !bMovementPolicyActive;
 	bMovementPolicyActive = true;
 
-	// 这里只有一件事：标记策略生效，让 RestoreMovementPolicy 负责归还位移锁。
-	//
-	// 刻意不写任何朝向：
-	//   · CMC 自己的 PhysicsRotation 已经是唯一权威（蓝图每帧写 RotationRate），
-	//     C++ 再写一份只会和蓝图抢所有权，最后必须靠帧末回写硬压，必然产生跳变。
-	//   · 招式期间角色不转，靠的是「位移锁 → 加速度为 0 → orient-to-movement 不转」，
-	//     不是靠关开关。
-	//   · 起手那一刻的朝向由 ExecuteMove 直接 SetActorRotation 定住。
+	// 1) 同步 3C × Combat 统一状态总线标签（驱动 CameraMode_CombatBias 与未来 GA 互斥）
+	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_ATTACKING, true);
+	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_ROTATION_LOCKED, true);
+
+	// 2) 若挂载了策略栈自定义 CMC，压入高优先级 Locked 策略（单一写入者，彻底解耦 RootMotion）
+	if (bJustActivated)
+	{
+		if (UEXCharacterMovementComponent* ExCMC = Cast<UEXCharacterMovementComponent>(Movement))
+		{
+			FEXMovementPolicy CombatPolicy;
+			CombatPolicy.RotationPolicy = EEXRotationPolicy::Locked;
+			CombatPolicy.MaxSpeedScale = (ActiveMove->MovePolicy == EFeelMovePolicy::Locked) ? 0.f : 0.4f;
+			CombatPolicy.bAllowMoveInput = (ActiveMove->MovePolicy != EFeelMovePolicy::Locked);
+			ExCMC->PushMovementPolicy(TEXT("FeelCombat"), CombatPolicy, 60);
+		}
+	}
 }
 
 void UFeelCombatComponent::ResumeDeferredMove(const FGameplayTag& MoveTag)
@@ -913,9 +934,21 @@ void UFeelCombatComponent::ResumeDeferredMove(const FGameplayTag& MoveTag)
 
 void UFeelCombatComponent::RestoreMovementPolicy()
 {
+	// 无论是否曾经标记 bMovementPolicyActive，先确保 ASC 状态标签与自定义 CMC 策略对称清理
+	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_ATTACKING, false);
+	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_ROTATION_LOCKED, false);
+
+	if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
+	{
+		if (UEXCharacterMovementComponent* ExCMC = Cast<UEXCharacterMovementComponent>(Character->GetCharacterMovement()))
+		{
+			ExCMC->PopMovementPolicy(TEXT("FeelCombat"));
+		}
+	}
+
 	if (!bMovementPolicyActive)
 	{
-		// 没接管过策略：没有朝向要还，位移锁也不该由这里管（可能压根没持有）
+		// 没接管过策略：位移锁也不该由这里管（可能压根没持有）
 		ReleaseMoveBlock();
 		return;
 	}
@@ -924,12 +957,69 @@ void UFeelCombatComponent::RestoreMovementPolicy()
 	bChainAimValid = false;
 
 	// 归还位移锁：招式结束（含取消/闪避/移动打断）必须让玩家能动。
-	// 朝向不需要归还——C++ 从来没有接管过它。
 	ReleaseMoveBlock();
 
-	// 装备层仍然要在这一刻拿到「招式链结束」：它管的是剑（Attacking → Drawn + 收刀计时），
-	// 与朝向是否保持无关，不能因为方案 B 就漏广播。
+	// 装备层仍然要在这一刻拿到「招式链结束」：它管的是剑（Attacking → Drawn + 收刀计时）
 	OnMovePolicyRestored.Broadcast();
+}
+
+void UFeelCombatComponent::SyncCombatStateTag(const FGameplayTag& StateTag, bool bShouldHave)
+{
+	if (!StateTag.IsValid())
+	{
+		return;
+	}
+
+	const bool bHasLocal = AppliedStateTags.HasTagExact(StateTag);
+	if (bHasLocal == bShouldHave)
+	{
+		return;
+	}
+
+	UAbilitySystemComponent* ASC = nullptr;
+	if (IAbilitySystemInterface* ASI = Cast<IAbilitySystemInterface>(GetOwner()))
+	{
+		ASC = ASI->GetAbilitySystemComponent();
+	}
+
+	if (bShouldHave)
+	{
+		if (ASC)
+		{
+			ASC->AddLooseGameplayTag(StateTag);
+			AppliedStateTags.AddTag(StateTag);
+		}
+	}
+	else
+	{
+		if (ASC)
+		{
+			ASC->RemoveLooseGameplayTag(StateTag);
+		}
+		AppliedStateTags.RemoveTag(StateTag);
+	}
+}
+
+void UFeelCombatComponent::ClearAllCombatStateTags()
+{
+	if (AppliedStateTags.IsEmpty())
+	{
+		return;
+	}
+
+	if (IAbilitySystemInterface* ASI = Cast<IAbilitySystemInterface>(GetOwner()))
+	{
+		if (UAbilitySystemComponent* ASC = ASI->GetAbilitySystemComponent())
+		{
+			ASC->RemoveLooseGameplayTags(AppliedStateTags);
+		}
+	}
+	AppliedStateTags.Reset();
+}
+
+UFeelDebugHarnessComponent* UFeelCombatComponent::ResolveDebugHarness() const
+{
+	return GetOwner() ? GetOwner()->FindComponentByClass<UFeelDebugHarnessComponent>() : nullptr;
 }
 
 void UFeelCombatComponent::ScheduleAutoTest(float DelaySeconds)
@@ -2460,6 +2550,15 @@ void UFeelCombatComponent::TryDodge(const FFeelInputIntent& Intent)
 	Character->LaunchCharacter(Dir * DodgeSpeed, /*bXYOverride=*/true, /*bZOverride=*/false);
 
 	bDodging = true;
+	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_DODGING, true);
+	if (UEXCharacterMovementComponent* ExCMC = Cast<UEXCharacterMovementComponent>(Character->GetCharacterMovement()))
+	{
+		FEXMovementPolicy DodgePolicy;
+		DodgePolicy.RotationPolicy = EEXRotationPolicy::Locked;
+		DodgePolicy.MaxSpeedScale = 1.f;
+		DodgePolicy.bAllowMoveInput = false;
+		ExCMC->PushMovementPolicy(TEXT("FeelDodge"), DodgePolicy, 80);
+	}
 	ReportOutcome(Intent, EEXInputOutcome::Executed);
 	UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 闪避开始：方向 %s，%.0f cm/s，%.3fs（montage=%s）"),
 		*Dir.ToCompactString(), DodgeSpeed, DodgeDuration,
@@ -2528,6 +2627,14 @@ void UFeelCombatComponent::TryDodge(const FFeelInputIntent& Intent)
 void UFeelCombatComponent::FinishDodge()
 {
 	bDodging = false;
+	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_DODGING, false);
+	if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
+	{
+		if (UEXCharacterMovementComponent* ExCMC = Cast<UEXCharacterMovementComponent>(Character->GetCharacterMovement()))
+		{
+			ExCMC->PopMovementPolicy(TEXT("FeelDodge"));
+		}
+	}
 }
 
 void UFeelCombatComponent::LogWindowTransition(const FCombatWindowState& NewState, int32 Frame)
@@ -2970,103 +3077,49 @@ void UFeelCombatComponent::DumpMoveState() const
 		CurrentFrame, ActiveTiming.GetTotalFrames(), *DescribeState(State));
 }
 
-// ===== A1/A3 判定数据：逐帧采集 + CSV 落盘（TDD 附录 B 子集）=====
+// ===== A1/A3 判定数据：委托至 UFeelDebugHarnessComponent（保持接口向后兼容）=====
 
-UFeelCombatComponent::FFeelCsvRow& UFeelCombatComponent::AddCsvRow(int32 Frame, const FString& State, float FrameTimeMs)
+FFeelCsvRow& UFeelCombatComponent::AddCsvRow(int32 Frame, const FString& State, float FrameTimeMs)
 {
-	FFeelCsvRow Row;
-	Row.Frame = Frame;
-	Row.MoveId = ActiveMoveTag.IsValid() ? ActiveMoveTag.ToString() : TEXT("None");
-	Row.State = State;
-	Row.FrameTimeMs = FrameTimeMs;
-
-	if (CsvRows.Num() >= MaxCsvRows)
+	const FString MoveId = ActiveMoveTag.IsValid() ? ActiveMoveTag.ToString() : TEXT("None");
+	if (UFeelDebugHarnessComponent* Harness = ResolveDebugHarness())
 	{
-		CsvRows.RemoveAt(0, CsvRows.Num() - MaxCsvRows + 1);
+		return Harness->AddCsvRow(Frame, MoveId, State, FrameTimeMs);
 	}
-	return CsvRows.Add_GetRef(Row);
+
+	FallbackCsvRow = FFeelCsvRow();
+	FallbackCsvRow.Frame = Frame;
+	FallbackCsvRow.MoveId = MoveId;
+	FallbackCsvRow.State = State;
+	FallbackCsvRow.FrameTimeMs = FrameTimeMs;
+	return FallbackCsvRow;
 }
 
 void UFeelCombatComponent::ResetCsv()
 {
-	CsvRows.Reset();
+	if (UFeelDebugHarnessComponent* Harness = ResolveDebugHarness())
+	{
+		Harness->ResetCsv();
+	}
+}
+
+int32 UFeelCombatComponent::GetCsvRowCount() const
+{
+	if (const UFeelDebugHarnessComponent* Harness = ResolveDebugHarness())
+	{
+		return Harness->GetCsvRowCount();
+	}
+	return 0;
 }
 
 FString UFeelCombatComponent::DumpCsv(const FString& RunId) const
 {
-	const FString Dir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("FeelLogs"));
-	IFileManager::Get().MakeDirectory(*Dir, true);
-
-	const FString SafeRun = RunId.IsEmpty() ? TEXT("run") : RunId;
-	const FString Stamp = FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S"));
-	const FString Path = FPaths::Combine(Dir, FString::Printf(TEXT("feel_%s_%s.csv"), *SafeRun, *Stamp));
-
-	TArray<FString> Lines;
-	Lines.Reserve(CsvRows.Num() + 1);
-	Lines.Add(TEXT("run_id,frame,move_id,state,input_to_logic_frames,cancel_error_frames,hitstop_frames,frame_time_ms"));
-
-	TArray<float> LatencyFrames;
-	TArray<float> CancelErrors;
-	int32 MoveStarts = 0;
-
-	for (const FFeelCsvRow& Row : CsvRows)
+	if (const UFeelDebugHarnessComponent* Harness = ResolveDebugHarness())
 	{
-		FString LatencyText;
-		if (Row.InputToLogicFrames != INDEX_NONE)
-		{
-			LatencyText = FString::FromInt(Row.InputToLogicFrames);
-			LatencyFrames.Add(static_cast<float>(Row.InputToLogicFrames));
-			++MoveStarts;
-		}
-
-		FString CancelText;
-		if (Row.CancelErrorFrames != INDEX_NONE)
-		{
-			CancelText = FString::FromInt(Row.CancelErrorFrames);
-			CancelErrors.Add(static_cast<float>(Row.CancelErrorFrames));
-		}
-
-		Lines.Add(FString::Printf(TEXT("%s,%d,%s,%s,%s,%s,%d,%.2f"),
-			*SafeRun, Row.Frame, *Row.MoveId, *Row.State,
-			*LatencyText, *CancelText, Row.HitstopFrames, Row.FrameTimeMs));
+		return Harness->DumpCsv(RunId);
 	}
-
-	if (!FFileHelper::SaveStringArrayToFile(Lines, *Path))
-	{
-		UE_LOG(LogFeel, Error, TEXT("[FeelCsv] 写文件失败：%s"), *Path);
-		return FString();
-	}
-
-	const float P50 = FFeelTrace::Percentile(LatencyFrames, 0.5f);
-	const float P95 = FFeelTrace::Percentile(LatencyFrames, 0.95f);
-
-	float MaxLatency = 0.f;
-	for (const float Value : LatencyFrames)
-	{
-		MaxLatency = FMath::Max(MaxLatency, Value);
-	}
-
-	float MaxCancelError = 0.f;
-	int32 CancelOverThreshold = 0;
-	for (const float Value : CancelErrors)
-	{
-		MaxCancelError = FMath::Max(MaxCancelError, FMath::Abs(Value));
-		if (FMath::Abs(Value) > 1.f)
-		{
-			++CancelOverThreshold;
-		}
-	}
-
-	const bool bA1Pass = (LatencyFrames.Num() > 0) && (P50 <= 2.f) && (P95 <= 3.f);
-	const bool bA3Pass = (CancelErrors.Num() > 0) && (CancelOverThreshold == 0);
-
-	UE_LOG(LogFeel, Display, TEXT("[FeelCsv] 写出 %s（CSV %d 行，招式起手 %d 次）"), *Path, CsvRows.Num(), MoveStarts);
-	UE_LOG(LogFeel, Display, TEXT("[FeelCsv] A1 input_to_logic：样本 %d，P50 %.1f 帧，P95 %.1f 帧，最大 %.1f 帧 → %s"),
-		LatencyFrames.Num(), P50, P95, MaxLatency, bA1Pass ? TEXT("PASS") : TEXT("未达标/无样本"));
-	UE_LOG(LogFeel, Display, TEXT("[FeelCsv] A3 cancel_error：样本 %d，最大 %.1f 帧，超 1 帧 %d 次 → %s"),
-		CancelErrors.Num(), MaxCancelError, CancelOverThreshold, bA3Pass ? TEXT("PASS") : TEXT("未达标/无样本"));
-
-	return Path;
+	UE_LOG(LogFeel, Warning, TEXT("[FeelCsv] %s 没有挂载 UFeelDebugHarnessComponent，无法导出 CSV"), *GetNameSafe(GetOwner()));
+	return FString();
 }
 
 
@@ -3162,44 +3215,20 @@ void UFeelCombatComponent::ExitStance(float BlendOut, const TCHAR* Reason)
 
 
 // ---------------------------------------------------------------------------
-// 调试相机
+// 调试相机（委托至 UFeelDebugHarnessComponent）
 // ---------------------------------------------------------------------------
 void UFeelCombatComponent::SpawnDebugCameraIfNeeded()
 {
-	UWorld* World = GetWorld();
-	if (!World || DebugCamera)
+	if (UFeelDebugHarnessComponent* Harness = ResolveDebugHarness())
 	{
-		return;
+		Harness->SpawnDebugCameraIfNeeded();
 	}
-	FActorSpawnParameters Params;
-	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	DebugCamera = World->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), FTransform::Identity, Params);
-	if (!DebugCamera)
-	{
-		return;
-	}
-	DebugCamera->GetCameraComponent()->SetFieldOfView(55.f);
-
-	if (APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0))
-	{
-		// 必须关掉自动视角管理，否则引擎每帧把 view target 抢回 Pawn（Pawn 的相机在头骨里）
-		PC->bAutoManageActiveCameraTarget = false;
-		PC->SetViewTarget(DebugCamera);
-	}
-	UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 调试相机已挂到角色侧后方（[FeelLab] DebugCam=1）"));
 }
 
 void UFeelCombatComponent::UpdateDebugCamera()
 {
-	if (!DebugCamera || !GetOwner())
+	if (UFeelDebugHarnessComponent* Harness = ResolveDebugHarness())
 	{
-		return;
+		Harness->UpdateDebugCamera();
 	}
-	// 角色侧后方 3.2m、高 1.6m，看向角色胸口
-	const FVector Base = GetOwner()->GetActorLocation();
-	const FRotator Yaw(0.f, GetOwner()->GetActorRotation().Yaw, 0.f);
-	const FVector Offset = Yaw.RotateVector(FVector(-320.f, 160.f, 150.f));
-	const FVector CamLoc = Base + Offset;
-	const FVector Target = Base + FVector(0.f, 0.f, 90.f);
-	DebugCamera->SetActorLocationAndRotation(CamLoc, (Target - CamLoc).Rotation());
 }

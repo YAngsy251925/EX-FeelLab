@@ -1,7 +1,11 @@
 #include "EXSandboxCharacter.h"
 
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "Camera/EXCameraComponent.h"
+#include "Character/EXCharacterMovementComponent.h"
 #include "Feel/Core/FeelCombatComponent.h"
+#include "Feel/Debug/FeelDebugHarnessComponent.h"
 #include "Input/EXPawnInputComponent.h"
 #include "Input/EXInputConfig.h"
 #include "WeaponEquipComponent.h"
@@ -10,13 +14,15 @@
 #include "Feel/Combat/FeelAttributeSet.h"
 #include "AbilitySystemComponent.h"
 #include "EXPlayerState.h"
+#include "HAL/IConsoleManager.h"
 
-AEXSandboxCharacter::AEXSandboxCharacter()
+AEXSandboxCharacter::AEXSandboxCharacter(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.SetDefaultSubobjectClass<UEXCharacterMovementComponent>(ACharacter::CharacterMovementComponentName))
 {
 	PrimaryActorTick.bCanEverTick = true;
 
-
 	Combat = CreateDefaultSubobject<UFeelCombatComponent>(TEXT("FeelCombat"));
+	DebugHarness = CreateDefaultSubobject<UFeelDebugHarnessComponent>(TEXT("FeelDebugHarness"));
 
 	InputAgent = CreateDefaultSubobject<UEXPawnInputComponent>(TEXT("InputAgent"));
 	// 键位与动作映射都在资产里；蓝图里可以换成别的配置
@@ -29,9 +35,71 @@ AEXSandboxCharacter::AEXSandboxCharacter()
 
 	Focus = CreateDefaultSubobject<UFeelFocusComponent>(TEXT("Focus"));
 
+	// 3C CameraModeStack 组件：默认 bAutoActivate=false，保持 GASP 蓝图相机为默认视角；
+	// 运行时可通过 EX.Camera.UseModeStack 1 或 SetUseEXCameraModeStack(true) 一键热切换对比。
+	EXCamera = CreateDefaultSubobject<UEXCameraComponent>(TEXT("EXCamera"));
+	EXCamera->SetupAttachment(RootComponent);
+	EXCamera->bAutoActivate = false;
+
 	// GAS 数值层不在角色上：ASC 与属性集由 AEXPlayerState 持有（换 Pawn 不丢血量，联机时可复制）。
 	// 这里不创建 ASC。
 }
+
+UEXCharacterMovementComponent* AEXSandboxCharacter::GetEXCharacterMovement() const
+{
+	return Cast<UEXCharacterMovementComponent>(GetCharacterMovement());
+}
+
+void AEXSandboxCharacter::SetUseEXCameraModeStack(bool bEnable)
+{
+	if (!EXCamera)
+	{
+		return;
+	}
+
+	// 将其他 CameraComponent 静音，仅让选中的相机生效，避免 ViewTarget 找不到正确相机
+	TInlineComponentArray<UCameraComponent*> Cameras;
+	GetComponents<UCameraComponent>(Cameras);
+	for (UCameraComponent* Cam : Cameras)
+	{
+		if (Cam == EXCamera)
+		{
+			Cam->SetActive(bEnable);
+		}
+		else
+		{
+			Cam->SetActive(!bEnable);
+		}
+	}
+
+	// 启用 CameraModeStack 时，由 UEXCameraMode_LockOn 唯一接管软锁镜头，避免与 Focus 双写 ControlRotation
+	if (Focus)
+	{
+		Focus->bSteerCamera = !bEnable;
+	}
+
+	UE_LOG(LogTemp, Display, TEXT("[EXCamera] %s 切换主相机为：%s"),
+		*GetNameSafe(this), bEnable ? TEXT("EX CameraModeStack") : TEXT("GASP 默认蓝图相机"));
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GEXCameraUseModeStackCmd(
+	TEXT("EX.Camera.UseModeStack"),
+	TEXT("切换玩家角色是否使用 EX CameraModeStack（0=GASP 蓝图相机，1=EX CameraModeStack）"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World)
+		{
+			return;
+		}
+		const bool bEnable = (Args.Num() == 0) || (FCString::Atoi(*Args[0]) != 0);
+		if (APlayerController* PC = World->GetFirstPlayerController())
+		{
+			if (AEXSandboxCharacter* Char = Cast<AEXSandboxCharacter>(PC->GetPawn()))
+			{
+				Char->SetUseEXCameraModeStack(bEnable);
+			}
+		}
+	}));
 
 void AEXSandboxCharacter::BeginPlay()
 {

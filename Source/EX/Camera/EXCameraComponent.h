@@ -43,11 +43,18 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "EX|Camera")
 	TSubclassOf<UEXCameraMode> LockOnCameraMode;
 
+	/** 攻击态自动切换的战斗偏置模式（检测到 ASC 持有 State.Combat.Attacking 时自动推入） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "EX|Camera")
+	TSubclassOf<UEXCameraMode> CombatBiasCameraMode;
+
 	UEXCameraModeStack* GetCameraModeStack() const { return CameraModeStack; }
+
+	//~ UCameraComponent
+	virtual void GetCameraView(float DeltaTime, FMinimalViewInfo& DesiredView) override;
+	//~ End of UCameraComponent
 
 protected:
 	virtual void OnRegister() override;
-	virtual void GetCameraView(float DeltaTime, FMinimalViewInfo& DesiredView) override;
 
 	virtual void UpdateCameraModes();
 

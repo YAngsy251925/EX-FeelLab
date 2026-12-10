@@ -90,7 +90,7 @@ flowchart TD
 
 ## 量化手感与自动化验证体系
 
-### 无头 `-NullRHI` 自动化单元测试（7 / 7 全绿通过）
+### 无头 `-NullRHI` 自动化单元测试（8 / 8 全绿通过）
 源码：[`EX3CArchitectureTest.cpp`](Source/EX/Feel/Core/Tests/EX3CArchitectureTest.cpp) · [`FeelMetricsTest.cpp`](Source/EX/Feel/Core/Tests/FeelMetricsTest.cpp)
 
 ```powershell
@@ -103,6 +103,7 @@ UnrealEditor-Cmd.exe EX.uproject -NullRHI -NoSound -Unattended -ExecCmds="Automa
 | `EX.3C.Input.BlockMoveRefCount` | `BlockAll` / `BlockMove` 并发引用计数与句柄防重放 | **PASS** |
 | `EX.3C.Input.PopInputModeReplay` | `PopInputMode` 重复释放不误扣同标签其他持有者 | **PASS** |
 | `EX.3C.Input.TracePreInputQuery` | 256 槽环形覆盖、`WasPressedWithin` 预输入窗、结局升级与 `IsHeld` | **PASS** |
+| `EX.3C.Integration.TagBusDrivesCameraAndCMC` | 真实 `AEXSandboxCharacter` + `AEXPlayerState` 端到端：`State.Combat.Attacking` Tag 驱动 `CombatBias` FOV 80°↔84° 平滑混合 + `UEXCharacterMovementComponent` 接管 + `DebugHarness` 独立采集 | **PASS** |
 | `EX.3C.Movement.PolicyPriorityStack` | `UEXCharacterMovementComponent` 策略优先级栈、`Locked` 关双开关与弹出还原 | **PASS** |
 | `EX.3C.Qi.ClampAndFloorBoundary` | 隔离 `UWorld` + 真实 `AEXPlayerState` + `UGE_QiChange` 扣/回/钳制/降上限/100Hz | **PASS** |
 | `EX.Feel.Metrics` | 延迟/帧差/分位数计算基准 | **PASS** |

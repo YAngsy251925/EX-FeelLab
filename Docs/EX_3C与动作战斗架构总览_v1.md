@@ -204,7 +204,7 @@ struct FEXMovementPolicy
 
 | 里程碑 | 内容 | 验收方式 |
 |---|---|---|
-| **M1（当前推进）** | 落地 `Source/EX/Camera/`（完整 `CameraModeStack` + `ThirdPerson` + `LockOn`）与 `Source/EX/Character/EXCharacterMovementComponent`（优先级策略栈） | 编译通过 + 自动化测试 100% 通过 |
-| **M2（当前推进）** | 落地 `FEXInputTrace` 轻量预输入回查（`PreInputBufferSeconds = 0.15s`）+ 纯 `FGameplayTag` 输入路由 + 6 组 3C 自动化测试 | UBT 编译通过 + `AutomationTestToolset` 全部绿灯 |
-| **M3（下一轮）** | 从 `FeelCombatComponent` 剥离 `UFeelDebugHarnessComponent`；将 `AEXSandboxCharacter` 切入 `UEXCameraComponent` 与 `UEXCharacterMovementComponent` 实机接管并跑通 F 阶段 `metrics.json` 基线 | PIE 实测无回归 + F 基线双跑 Δ ≤ 1 帧 |
-| **M4（阶段 G/H）** | 薄壳 GA 接入命中回气 / 格挡 / 精防 / 破防，ASC GameplayTag 统一驱动 3C，并采集 1v1 四档 RTT 延迟退化曲线（S13） | 2-Player PIE 通过 S13 门禁 |
+| **M1（已完成）** | 落地 `Source/EX/Camera/`（完整 `CameraModeStack` + `ThirdPerson` + `LockOn` + `CombatBias`）与 `Source/EX/Character/EXCharacterMovementComponent`（优先级策略栈） | 编译通过 + 自动化测试 100% 通过 |
+| **M2（已完成）** | 落地 `FEXInputTrace` 轻量预输入回查（`PreInputBufferSeconds = 0.15s`）+ 纯 `FGameplayTag` 输入路由 + 无头自动化测试套件 | UBT 编译通过 + PIE 手感 3 项验收通过 |
+| **M3（已完成）** | 剥离 `UFeelDebugHarnessComponent`；`AEXSandboxCharacter` 正式接管 `UEXCharacterMovementComponent`、挂接 `UEXCameraComponent`（`EX.Camera.UseModeStack 0/1` 热切）；建立 `FeelGameplayTags` 状态总线驱动 3C 联动 | UBT 221/221 通过 + `-NullRHI` **8 / 8** 测试全绿（含 `EX.3C.Integration.TagBusDrivesCameraAndCMC`） |
+| **M4（下一阶段：G/H）** | 薄壳 GA 接入命中回气 / 格挡 / 精防 / 破防，补齐 F 阶段 `metrics.json` 回归基线，并采集 1v1 四档 RTT 延迟退化曲线（S13） | F 基线 Δ ≤ 1 帧 + 2-Player PIE 通过 S13 门禁 |

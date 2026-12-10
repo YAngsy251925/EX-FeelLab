@@ -4,7 +4,9 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Camera/EXCameraComponent.h"
 #include "Camera/EXCameraMode.h"
+#include "Camera/EXCameraMode_CombatBias.h"
 #include "Camera/EXCameraMode_ThirdPerson.h"
 #include "Camera/EXCameraMode_LockOn.h"
 #include "Character/EXCharacterMovementComponent.h"
@@ -13,9 +15,12 @@
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "EXPlayerState.h"
+#include "EXSandboxCharacter.h"
 #include "Feel/Combat/FeelAttributeSet.h"
+#include "Feel/Combat/FeelGameplayTags.h"
 #include "Feel/Combat/FeelQiComponent.h"
 #include "Feel/Combat/FeelQiEffects.h"
+#include "Feel/Debug/FeelDebugHarnessComponent.h"
 #include "Input/EXInputSubsystem.h"
 #include "Input/EXInputTags.h"
 #include "Input/EXInputTrace.h"
@@ -310,6 +315,75 @@ bool FEX3CMovementPolicyStackTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("清空栈后恢复 BasePolicy"), CMC->GetActiveMovementPolicy().RotationPolicy, EEXRotationPolicy::OrientToMovement);
 	TestTrue(TEXT("恢复地面转向速率 500"), FMath::IsNearlyEqual(CMC->RotationRate.Yaw, 500.f, 0.01f));
 
+	return true;
+}
+
+// ============================================================================
+// 7. 3C End-to-End Integration: AEXSandboxCharacter 默认 CMC + Tag 总线驱动 CameraMode + DebugHarness
+// ============================================================================
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEX3CTagBusIntegrationTest, "EX.3C.Integration.TagBusDrivesCameraAndCMC",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEX3CTagBusIntegrationTest::RunTest(const FString& Parameters)
+{
+	UWorld* TestWorld = UWorld::CreateWorld(EWorldType::Game, /*bInformEngineOfWorld=*/false);
+	TestNotNull(TEXT("应成功创建测试 UWorld"), TestWorld);
+	if (!TestWorld)
+	{
+		return false;
+	}
+
+	TestWorld->InitializeActorsForPlay(FURL());
+	AEXPlayerState* PS = TestWorld->SpawnActor<AEXPlayerState>();
+	AEXSandboxCharacter* Char = TestWorld->SpawnActor<AEXSandboxCharacter>();
+	TestNotNull(TEXT("应成功 Spawn AEXPlayerState"), PS);
+	TestNotNull(TEXT("应成功 Spawn AEXSandboxCharacter"), Char);
+	if (!PS || !Char)
+	{
+		TestWorld->DestroyWorld(false);
+		return false;
+	}
+
+	// 1) 验证 AEXSandboxCharacter 已接入自定义策略栈 CMC、EXCamera 与 DebugHarness
+	TestNotNull(TEXT("默认 CMC 应为 UEXCharacterMovementComponent"), Char->GetEXCharacterMovement());
+	TestNotNull(TEXT("应挂载 UEXCameraComponent"), Char->GetEXCamera());
+	TestNotNull(TEXT("应挂载 UFeelDebugHarnessComponent"), Char->GetDebugHarness());
+
+	// 2) 关联 PlayerState（模拟客户端/服务端绑定）并验证 Tag 总线驱动 CameraMode_CombatBias
+	Char->SetPlayerState(PS);
+	UAbilitySystemComponent* ASC = Char->GetAbilitySystemComponent();
+	TestNotNull(TEXT("经 GetPlayerState() 应可拿到 ASC（无需 Controller，兼容 SimulatedProxy）"), ASC);
+	ASC->InitAbilityActorInfo(PS, Char);
+
+	UEXCameraComponent* Cam = Char->GetEXCamera();
+	FMinimalViewInfo ViewInfo;
+
+	// 空闲态：应处于 ThirdPerson 模式（FOV=80）
+	Cam->GetCameraView(0.3f, ViewInfo);
+	TestTrue(TEXT("空闲态 FOV 应为 80"), FMath::IsNearlyEqual(ViewInfo.FOV, 80.f, 0.05f));
+
+	// 施加 State.Combat.Attacking 标签：应自动推入 CombatBias（BlendTime=0.12s, FOV=84）
+	ASC->AddLooseGameplayTag(TAG_FEEL_STATE_COMBAT_ATTACKING);
+	Cam->GetCameraView(0.06f, ViewInfo);
+	TestTrue(TEXT("攻击态半程混合 FOV 应处于 (80, 84) 之间"), ViewInfo.FOV > 80.05f && ViewInfo.FOV < 83.95f);
+	Cam->GetCameraView(0.10f, ViewInfo);
+	TestTrue(TEXT("攻击态收敛后 FOV 应到达 84"), FMath::IsNearlyEqual(ViewInfo.FOV, 84.f, 0.05f));
+
+	// 移除 State.Combat.Attacking 标签：应自动切回 ThirdPerson 并收敛回 80
+	ASC->RemoveLooseGameplayTag(TAG_FEEL_STATE_COMBAT_ATTACKING);
+	Cam->GetCameraView(0.30f, ViewInfo);
+	TestTrue(TEXT("收招后 FOV 应平滑回到 80"), FMath::IsNearlyEqual(ViewInfo.FOV, 80.f, 0.05f));
+
+	// 3) 验证剥离后的 UFeelDebugHarnessComponent 独立工作
+	UFeelDebugHarnessComponent* Harness = Char->GetDebugHarness();
+	Harness->ResetCsv();
+	Harness->AddCsvRow(0, TEXT("Attack.Light"), TEXT("Startup"), 16.6f);
+	Harness->AddCsvRow(1, TEXT("Attack.Light"), TEXT("Active"), 16.6f);
+	TestEqual(TEXT("Harness CSV 应记录 2 行"), Harness->GetCsvRowCount(), 2);
+	Harness->ResetCsv();
+	TestEqual(TEXT("ResetCsv 后应为 0 行"), Harness->GetCsvRowCount(), 0);
+
+	TestWorld->DestroyWorld(false);
 	return true;
 }
 

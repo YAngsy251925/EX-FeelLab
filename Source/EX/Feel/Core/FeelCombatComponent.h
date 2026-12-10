@@ -21,6 +21,7 @@
 #include "Feel/FeelTypes.h"
 #include "Feel/Data/FeelTableRows.h"
 #include "Feel/Data/FeelMoveTiming.h"
+#include "Feel/Debug/FeelDebugHarnessComponent.h"
 #include "Feel/Input/FeelInputTypes.h"
 #include "Input/EXInputTypes.h"
 #include "FeelCombatComponent.generated.h"
@@ -147,12 +148,7 @@ public:
 
 	FTimerHandle DodgeTimerHandle;
 
-	// ---- 调试相机（给自动化截图用）----
-	// 为什么要它：MCP 起 PIE 时角色的视角目标没有相机，画面会贴在头骨内侧，
-	// 人工看不到动作、自动化也没法判断重定向对不对。开 [FeelLab] DebugCam=1 就挂一台侧后方相机。
-	UPROPERTY(Transient)
-	TObjectPtr<class ACameraActor> DebugCamera = nullptr;
-
+	// ---- 调试相机（已剥离至 UFeelDebugHarnessComponent，此处保留薄转发兼容）----
 	void SpawnDebugCameraIfNeeded();
 	void UpdateDebugCamera();
 
@@ -298,7 +294,7 @@ public:
 	void ResetCsv();
 
 	UFUNCTION(BlueprintPure, Category = "Feel")
-	int32 GetCsvRowCount() const { return CsvRows.Num(); }
+	int32 GetCsvRowCount() const;
 
 protected:
 	/** 默认招式（GameplayTag，对应 DT_CombatMoves 里的 MoveTag 列） */
@@ -386,8 +382,13 @@ public:
 
 private:
 
-	/** 归还基础 MaxWalkSpeed */
+	/** 归还基础移动策略、CMC 优先级策略与 ASC 3C 状态标签 */
 	void RestoreMovementPolicy();
+
+	/** 向 Owner 的 ASC 对称同步 3C 状态总线标签（内部镜像去重，防多加多删） */
+	void SyncCombatStateTag(const FGameplayTag& StateTag, bool bShouldHave);
+	void ClearAllCombatStateTags();
+	UFeelDebugHarnessComponent* ResolveDebugHarness() const;
 
 	// ---- 帧推进 ----
 	void AdvanceMove(float DeltaTime);
@@ -555,22 +556,11 @@ private:
 	FCombatWindowState LastWindowState;
 
 private:
-	/** CSV 一行。列对应 TDD 附录 B，暂时填不出值的列写空 */
-	struct FFeelCsvRow
-	{
-		int32 Frame = 0;
-		FString MoveId;
-		FString State;
-		int32 InputToLogicFrames = INDEX_NONE;
-		int32 CancelErrorFrames = INDEX_NONE;
-		int32 HitstopFrames = 0;
-		float FrameTimeMs = 0.f;
-	};
+	/** 本地镜像：记录由本组件写入 ASC 的松散状态标签，保证 EndPlay / 退出状态时严格对称归还 */
+	FGameplayTagContainer AppliedStateTags;
 
-	/** 采集上限，超出后丢最旧的 */
-	static constexpr int32 MaxCsvRows = 20000;
-
-	TArray<FFeelCsvRow> CsvRows;
+	/** 无 UFeelDebugHarnessComponent 时的兜底行引用（防止老测试 Actor 空引用崩溃） */
+	FFeelCsvRow FallbackCsvRow;
 
 	FFeelCsvRow& AddCsvRow(int32 Frame, const FString& State, float FrameTimeMs);
 };

@@ -12,10 +12,13 @@
 #include "EXSandboxCharacter.generated.h"
 
 class UFeelCombatComponent;
+class UFeelDebugHarnessComponent;
 class UEXPawnInputComponent;
 class UWeaponEquipComponent;
 class UFeelQiComponent;
 class UFeelFocusComponent;
+class UEXCameraComponent;
+class UEXCharacterMovementComponent;
 class UAbilitySystemComponent;
 class UFeelAttributeSet;
 class AEXPlayerState;
@@ -26,7 +29,7 @@ class EX_API AEXSandboxCharacter : public ACharacter, public IAbilitySystemInter
 	GENERATED_BODY()
 
 public:
-	AEXSandboxCharacter();
+	AEXSandboxCharacter(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 
 	// ---- GAS 数值层（A 路线）----
 	virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override;
@@ -51,9 +54,29 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Feel|Focus")
 	UFeelFocusComponent* GetFocus() const { return Focus; }
 
+	/** 3C 策略栈自定义移动组件（单一写入者） */
+	UFUNCTION(BlueprintPure, Category = "EX|Movement")
+	UEXCharacterMovementComponent* GetEXCharacterMovement() const;
+
+	/** 3C CameraModeStack 统一相机组件（默认不抢占 GASP 蓝图相机，可一键热切换） */
+	UFUNCTION(BlueprintPure, Category = "EX|Camera")
+	UEXCameraComponent* GetEXCamera() const { return EXCamera; }
+
+	/** 开发期调试与量化采集组件（CSV / DebugCamera） */
+	UFUNCTION(BlueprintPure, Category = "Feel|Debug")
+	UFeelDebugHarnessComponent* GetDebugHarness() const { return DebugHarness; }
+
+	/** 运行时切换是否启用 EX CameraModeStack 接管主视角（true=切入 EXCamera；false=归还蓝图相机） */
+	UFUNCTION(BlueprintCallable, Category = "EX|Camera")
+	void SetUseEXCameraModeStack(bool bEnable);
+
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feel")
 	TObjectPtr<UFeelCombatComponent> Combat;
+
+	/** 开发期调试与量化采集（从 FeelCombatComponent 剥离） */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feel|Debug")
+	TObjectPtr<UFeelDebugHarnessComponent> DebugHarness;
 
 	/** 输入归属：声明本角色的 UEXInputConfig 并向本地玩家的输入子系统注册 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "EX|Input")
@@ -70,6 +93,10 @@ protected:
 	/** 锁定：状态机 + 目标切换 + 锁定下的相机软锁 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feel|Focus")
 	TObjectPtr<UFeelFocusComponent> Focus;
+
+	/** 3C 统一相机模式栈组件（默认关闭以保持 GASP 蓝图视角，可通过 EX.Camera.UseModeStack 1 热切演示） */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "EX|Camera")
+	TObjectPtr<UEXCameraComponent> EXCamera;
 
 	/** 把 ASC 的 ActorInfo 指向本 Pawn（Possess 后、以及 PlayerState 就绪后调用） */
 	void RefreshAbilityActorInfo();

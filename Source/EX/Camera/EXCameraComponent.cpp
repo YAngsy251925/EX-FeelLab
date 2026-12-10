@@ -4,7 +4,11 @@
 #include "Camera/EXCameraMode.h"
 #include "Camera/EXCameraMode_ThirdPerson.h"
 #include "Camera/EXCameraMode_LockOn.h"
+#include "Camera/EXCameraMode_CombatBias.h"
+#include "AbilitySystemComponent.h"
+#include "AbilitySystemInterface.h"
 #include "Feel/Combat/FeelFocusComponent.h"
+#include "Feel/Combat/FeelGameplayTags.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 
@@ -13,6 +17,7 @@ UEXCameraComponent::UEXCameraComponent(const FObjectInitializer& ObjectInitializ
 {
 	DefaultCameraMode = UEXCameraMode_ThirdPerson::StaticClass();
 	LockOnCameraMode = UEXCameraMode_LockOn::StaticClass();
+	CombatBiasCameraMode = UEXCameraMode_CombatBias::StaticClass();
 }
 
 void UEXCameraComponent::OnRegister()
@@ -41,12 +46,25 @@ void UEXCameraComponent::UpdateCameraModes()
 
 	if (!DesiredMode)
 	{
-		// 默认按锁定感知自动切模式（Free <-> LockOn）
+		// 默认 Tag-Driven 优先级决策：LockOn（锁定） > CombatBias（State.Combat.Attacking） > Default（自由探索）
 		const AActor* Target = GetTargetActor();
 		const UFeelFocusComponent* Focus = Target ? Target->FindComponentByClass<UFeelFocusComponent>() : nullptr;
 		if (Focus && Focus->IsLocked() && LockOnCameraMode)
 		{
 			DesiredMode = LockOnCameraMode;
+		}
+		else if (CombatBiasCameraMode)
+		{
+			const IAbilitySystemInterface* ASI = Cast<IAbilitySystemInterface>(Target);
+			const UAbilitySystemComponent* ASC = ASI ? ASI->GetAbilitySystemComponent() : nullptr;
+			if (ASC && ASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_ATTACKING))
+			{
+				DesiredMode = CombatBiasCameraMode;
+			}
+			else
+			{
+				DesiredMode = DefaultCameraMode;
+			}
 		}
 		else
 		{
