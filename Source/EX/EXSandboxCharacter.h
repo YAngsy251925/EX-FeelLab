@@ -17,6 +17,7 @@ class UEXPawnInputComponent;
 class UWeaponEquipComponent;
 class UFeelQiComponent;
 class UFeelFocusComponent;
+class UFeelDamageableComponent;
 class UEXCameraComponent;
 class UEXCharacterMovementComponent;
 class UAbilitySystemComponent;
@@ -53,6 +54,10 @@ public:
 	/** 锁定：状态、目标选择/切换、锁定下的相机软锁 */
 	UFUNCTION(BlueprintPure, Category = "Feel|Focus")
 	UFeelFocusComponent* GetFocus() const { return Focus; }
+
+	/** 受击与防御裁决组件（支持格挡、破防与 120ms 精防弹反） */
+	UFUNCTION(BlueprintPure, Category = "Feel|Damage")
+	UFeelDamageableComponent* GetDamageable() const { return Damageable; }
 
 	/** 3C 策略栈自定义移动组件（单一写入者） */
 	UFUNCTION(BlueprintPure, Category = "EX|Movement")
@@ -93,6 +98,10 @@ protected:
 	/** 锁定：状态机 + 目标切换 + 锁定下的相机软锁 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feel|Focus")
 	TObjectPtr<UFeelFocusComponent> Focus;
+
+	/** 受击与防御裁决：支持玩家侧格挡耗气、破防与精防弹反 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feel|Damage")
+	TObjectPtr<UFeelDamageableComponent> Damageable;
 
 	/** 3C 统一相机模式栈组件（默认关闭以保持 GASP 蓝图视角，可通过 EX.Camera.UseModeStack 1 热切演示） */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "EX|Camera")

@@ -3,6 +3,7 @@
 
 #include "GameplayEffectExtension.h"
 #include "Net/UnrealNetwork.h"
+#include "Feel/Combat/FeelGameplayTags.h"
 
 void UFeelAttributeSet::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
@@ -154,6 +155,25 @@ void UFeelAttributeSet::PostGameplayEffectExecute(const FGameplayEffectModCallba
 		const float OldValue = FMath::Clamp(ClampedNew - Data.EvaluatedData.Magnitude, 0.f, FMath::Max(0.f, GetMaxQi()));
 		SetQi(ClampedNew);
 		OnQiChanged.Broadcast(ClampedNew, OldValue, Instigator);
+
+		// 阶段 G（气架构 §5.5）：服务端检测到格挡态气被扣至 0 → 派发 Event.Combat.GuardBreak 触发破防能力（不写血量）
+		if (Data.EvaluatedData.Magnitude < 0.f && ClampedNew <= KINDA_SMALL_NUMBER)
+		{
+			if (UAbilitySystemComponent* ASC = GetOwningAbilitySystemComponent())
+			{
+				if (ASC->IsOwnerActorAuthoritative()
+					&& ASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_BLOCKING)
+					&& !ASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_GUARD_BROKEN))
+				{
+					FGameplayEventData EventData;
+					EventData.EventTag = TAG_FEEL_EVENT_GUARD_BREAK;
+					EventData.Instigator = Instigator;
+					EventData.Target = ASC->GetAvatarActor();
+					EventData.EventMagnitude = OldValue;
+					ASC->HandleGameplayEvent(TAG_FEEL_EVENT_GUARD_BREAK, &EventData);
+				}
+			}
+		}
 	}
 	else if (Data.EvaluatedData.Attribute == GetMaxQiAttribute())
 	{

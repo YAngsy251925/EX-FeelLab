@@ -81,16 +81,16 @@ flowchart TD
 - **原子起手门禁 & 轻量预输入回查**：`ExecuteMove` 严格按“先全量只读门禁，再切状态与扣费”执行；Combo/取消窗口开启首帧自动回查 `FEXInputTrace` 过去 `PreInputBufferSeconds`（默认 `0.15s`）内未消费的合法按下并升级结局，兼得零美术轨道成本与不吃键连段手感。
 - **Motion Matching 衔接与武器状态机**：连段切招显式 `Montage_StopWithBlendOut` 后播放，收招统一 `EMontageBlendMode::Inertialization` 融入 GASP PoseSearch；`UWeaponEquipComponent` 用显式四态 + AnimNotify 挂点切换 + ABP `MovementState` 判移动（防顶墙误判）。
 
-### 4. Combat & GAS — 唯一真值资源层与薄壳 GA 联机演进
-- **源码**：[`FeelAttributeSet.h/.cpp`](Source/EX/Feel/Combat/FeelAttributeSet.h) · [`FeelQiComponent.h/.cpp`](Source/EX/Feel/Combat/FeelQiComponent.h) · [`FeelQiEffects.h/.cpp`](Source/EX/Feel/Combat/FeelQiEffects.h) · [`EXPlayerState.h/.cpp`](Source/EX/EXPlayerState.h)
-- **单一真值与原生 GE**：`Qi`/`MaxQi` 存于 `AEXPlayerState` 托管的 `UFeelAttributeSet`，经原生 `UGE_QiChange`（`SetByCaller(Data.Qi)`）修改；双通道钳制（`PreAttributeChange` + `PreAttributeBaseChange`）、降上限同步压值、局部栈反推 `OldValue` 防重入污染。
-- **联机前置硬化与薄壳 GA 路线**：`AEXPlayerState` 提频至 `100Hz`（覆盖引擎默认 `1Hz`）并统一初始化 `Health/Qi`；`AEXSandboxCharacter` 经 `GetPlayerState()` 取 ASC 支持 SimulatedProxy；`UFeelQiComponent` 零 Tick 事件驱动刷新并校验 `FPredictionKey`，为阶段 G/H“薄壳 GA 预测 + 帧表执行内核（服务器不重放本地动画帧窗口）”铺平路径。
+### 4. Combat & GAS — 唯一真值资源层与阶段 G 薄壳 GA 体系
+- **源码**：[`FeelAttributeSet.h/.cpp`](Source/EX/Feel/Combat/FeelAttributeSet.h) · [`FeelQiComponent.h/.cpp`](Source/EX/Feel/Combat/FeelQiComponent.h) · [`FeelQiEffects.h/.cpp`](Source/EX/Feel/Combat/FeelQiEffects.h) · [`Abilities/GA_FeelAttack.h/.cpp`](Source/EX/Feel/Combat/Abilities/GA_FeelAttack.h) · [`Abilities/GA_FeelBlock.h/.cpp`](Source/EX/Feel/Combat/Abilities/GA_FeelBlock.h) · [`Abilities/GA_FeelParry.h/.cpp`](Source/EX/Feel/Combat/Abilities/GA_FeelParry.h) · [`Abilities/GA_GuardBreak.h/.cpp`](Source/EX/Feel/Combat/Abilities/GA_GuardBreak.h) · [`EXPlayerState.h/.cpp`](Source/EX/EXPlayerState.h)
+- **单一真值与原生 GE**：`Qi`/`MaxQi` 存于 `AEXPlayerState` 托管的 `UFeelAttributeSet`，经原生 `UGE_QiChange`（`SetByCaller(Data.Qi)`）、`UGE_QiDrainBlocking`（Infinite + 0.2s Period）、`UGE_ParryWindow`（120ms Duration）与 `UGE_GuardBreak`（1.5s Duration，不写血量）修改；双通道钳制、降上限同步压值、局部栈防重入。
+- **薄壳 GA + 帧表内核（阶段 G 已落地）**：`AEXPlayerState` 在服务端权威幂等授予 4 项薄壳能力：`UGA_FeelAttack`（LocalPredicted 预测键透传至扣气 + 连段重入防误中止 + 外部取消对称回滚）、`UGA_FeelBlock`（周期耗气 + CMC `Priority=40`）、`UGA_FeelParry`（120ms 精防免伤免耗气并经统一 ASC 通道削敌气）、`UGA_GuardBreak`（格挡气空触发 + CMC `Priority=100` 锁死 + 互斥封锁攻击/格挡/精防）；`DT_CombatMoves` 新增 `QiGainOnHit` 由服务端命中确认回气。
 
 ---
 
 ## 量化手感与自动化验证体系
 
-### 无头 `-NullRHI` 自动化单元测试（8 / 8 全绿通过）
+### 无头 `-NullRHI` 自动化单元测试（11 / 11 全绿通过）
 源码：[`EX3CArchitectureTest.cpp`](Source/EX/Feel/Core/Tests/EX3CArchitectureTest.cpp) · [`FeelMetricsTest.cpp`](Source/EX/Feel/Core/Tests/FeelMetricsTest.cpp)
 
 ```powershell
@@ -100,6 +100,9 @@ UnrealEditor-Cmd.exe EX.uproject -NullRHI -NoSound -Unattended -ExecCmds="Automa
 | 测试用例 | 验证目标 | 状态 |
 |---|---|---|
 | `EX.3C.Camera.ModeStackBlending` | `UEXCameraModeStack` 权重混合与栈顶收敛后自动裁剪下层模式 | **PASS** |
+| `EX.3C.GAS.BlockDrainAndGuardBreak` | `GA_FeelBlock` 周期耗气 + 同帧格挡受击气空触发 `GA_GuardBreak` + CMC(100) + 互斥封锁 + 破防不写血量 | **PASS** |
+| `EX.3C.GAS.ParryShredsAttackerQi` | `GA_FeelParry` 120ms 精防免伤免扣气 + 削木桩气（100→70）+ 窗口自动过期 | **PASS** |
+| `EX.3C.GAS.QiReserveFloorAndGainOnHit` | `Qi == Cost + ReserveFloor(20)` 精确边界放行/超界拒绝 + 命中回气 | **PASS** |
 | `EX.3C.Input.BlockMoveRefCount` | `BlockAll` / `BlockMove` 并发引用计数与句柄防重放 | **PASS** |
 | `EX.3C.Input.PopInputModeReplay` | `PopInputMode` 重复释放不误扣同标签其他持有者 | **PASS** |
 | `EX.3C.Input.TracePreInputQuery` | 256 槽环形覆盖、`WasPressedWithin` 预输入窗、结局升级与 `IsHeld` | **PASS** |

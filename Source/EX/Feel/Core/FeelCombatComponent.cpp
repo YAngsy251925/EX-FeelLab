@@ -115,13 +115,15 @@ void UFeelCombatComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// 归战斗层管的输入标签：留空时按"适配层认得的标签"处理（默认 Light/Heavy/Dodge）
+	// 归战斗层管的输入标签：留空时按"适配层认得的标签"处理（默认 Light/Heavy/Dodge/LockOn/Block/Parry）
 	if (HandledInputTags.Num() == 0)
 	{
 		HandledInputTags.Add(TAG_EX_INPUT_LIGHT);
 		HandledInputTags.Add(TAG_EX_INPUT_HEAVY);
 		HandledInputTags.Add(TAG_EX_INPUT_DODGE);
 		HandledInputTags.Add(TAG_EX_INPUT_LOCKON);
+		HandledInputTags.Add(TAG_EX_INPUT_BLOCK);
+		HandledInputTags.Add(TAG_EX_INPUT_PARRY);
 	}
 
 	// ① 输入来源：Pawn 级 InputComponent 声明配置 → 本地玩家的输入子系统负责绑定与分发
@@ -446,9 +448,33 @@ namespace
 
 void UFeelCombatComponent::OnInputEvent(const FEXInputEvent& Event)
 {
+	// 阶段 G：格挡按住/松开双边沿直接路由到薄壳 GA_FeelBlock（不污染 AttackPressCount 守恒式）
+	if (Event.InputTag == TAG_EX_INPUT_BLOCK)
+	{
+		if (Event.Phase == ETriggerEvent::Started)
+		{
+			StartBlock();
+		}
+		else if (Event.Phase == ETriggerEvent::Completed || Event.Phase == ETriggerEvent::Canceled)
+		{
+			StopBlock();
+		}
+		return;
+	}
+
+	// 阶段 G：精防点按直接激活 120ms 窗口 GA_FeelParry
+	if (Event.InputTag == TAG_EX_INPUT_PARRY)
+	{
+		if (Event.Phase == ETriggerEvent::Started)
+		{
+			TryParry();
+		}
+		return;
+	}
+
 	if (Event.Phase != ETriggerEvent::Started)
 	{
-		return;   // 当前仅消费按下边沿；按住释放（蓄力/格挡）在阶段 G 接入
+		return;   // 攻击/闪避/锁定仅消费按下边沿
 	}
 
 	// 组件属性决定处理集合（D3）：填了 LockOn/格挡等标签后，只需在映射里加 IA
@@ -496,6 +522,13 @@ const UEXInputSubsystem* UFeelCombatComponent::ResolveInputSubsystem() const
 
 bool UFeelCombatComponent::CanStartMove(const FFeelInputIntent& Intent, FString& OutReason) const
 {
+	// 阶段 G（气架构 §7.3）：破防硬直期间统一禁止起手攻击
+	if (IsGuardBroken())
+	{
+		OutReason = TEXT("破防硬直中");
+		return false;
+	}
+
 	// 招式进行中的合法性由窗口决定（OnInputIntent 后半段），这里只管"非招式状态能不能起手"
 	if (bDodging)
 	{
@@ -2215,10 +2248,119 @@ void UFeelCombatComponent::UpdateStateFromWindows(const FCombatWindowState& Wind
 	}
 }
 
-bool UFeelCombatComponent::ExecuteMove(const FGameplayTag& MoveTag, const FFeelInputIntent& Intent, FString* OutRejectReason)
+UAbilitySystemComponent* UFeelCombatComponent::ResolveOwnerAbilitySystem() const
 {
-	const FCombatMoveRow* Row = UGameHelperStatics::GetCombatMove(this, MoveTag);
-	if (!Row)
+	if (IAbilitySystemInterface* ASI = Cast<IAbilitySystemInterface>(GetOwner()))
+	{
+		return ASI->GetAbilitySystemComponent();
+	}
+	return nullptr;
+}
+
+bool UFeelCombatComponent::IsBlocking() const
+{
+	const UAbilitySystemComponent* ASC = ResolveOwnerAbilitySystem();
+	return ASC && ASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_BLOCKING);
+}
+
+bool UFeelCombatComponent::IsInParryWindow() const
+{
+	const UAbilitySystemComponent* ASC = ResolveOwnerAbilitySystem();
+	return ASC && ASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_PARRY_WINDOW);
+}
+
+bool UFeelCombatComponent::IsGuardBroken() const
+{
+	const UAbilitySystemComponent* ASC = ResolveOwnerAbilitySystem();
+	return ASC && ASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_GUARD_BROKEN);
+}
+
+bool UFeelCombatComponent::StartBlock()
+{
+	UAbilitySystemComponent* ASC = ResolveOwnerAbilitySystem();
+	if (!ASC)
+	{
+		return false;
+	}
+	return ASC->TryActivateAbilitiesByTag(FGameplayTagContainer(TAG_FEEL_ABILITY_BLOCK), /*bAllowRemoteActivation=*/true);
+}
+
+void UFeelCombatComponent::StopBlock()
+{
+	if (UAbilitySystemComponent* ASC = ResolveOwnerAbilitySystem())
+	{
+		const FGameplayTagContainer BlockTags(TAG_FEEL_ABILITY_BLOCK);
+		ASC->CancelAbilities(&BlockTags);
+	}
+}
+
+bool UFeelCombatComponent::TryParry()
+{
+	UAbilitySystemComponent* ASC = ResolveOwnerAbilitySystem();
+	if (!ASC)
+	{
+		return false;
+	}
+	return ASC->TryActivateAbilitiesByTag(FGameplayTagContainer(TAG_FEEL_ABILITY_PARRY), /*bAllowRemoteActivation=*/true);
+}
+
+bool UFeelCombatComponent::ConsumePendingAbilityAttack(FGameplayTag& OutMoveTag, FFeelInputIntent& OutIntent)
+{
+	if (!PendingAbilityAttack.bPending)
+	{
+		return false;
+	}
+	OutMoveTag = PendingAbilityAttack.MoveTag;
+	OutIntent = PendingAbilityAttack.Intent;
+	PendingAbilityAttack.bPending = false;
+	return true;
+}
+
+void UFeelCombatComponent::ReportPendingAbilityAttackResult(bool bExecuted, const FString& RejectReason)
+{
+	PendingAbilityAttack.bExecuted = bExecuted;
+	PendingAbilityAttack.RejectReason = RejectReason;
+}
+
+void UFeelCombatComponent::AbortActiveMove(const TCHAR* Reason)
+{
+	if (!bMoveActive)
+	{
+		return;
+	}
+
+	if (const ACharacter* ActiveCharacter = Cast<ACharacter>(GetOwner()))
+	{
+		USkeletalMeshComponent* Mesh = ActiveCharacter->GetMesh();
+		UAnimInstance* Anim = Mesh ? Mesh->GetAnimInstance() : nullptr;
+		if (Anim && CurrentMontage.IsValid())
+		{
+			Anim->Montage_StopWithBlendOut(FAlphaBlendArgs(0.08f), CurrentMontage.Get());
+		}
+	}
+
+	UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 招式被外部中止：%s（%s）"),
+		*ActiveMoveTag.ToString(), Reason ? Reason : TEXT("未注明"));
+
+	bMoveActive = false;
+	CombatState = EFeelCombatState::Idle;
+	CurrentMontage = nullptr;
+	if (ComboEntryTag.IsValid())
+	{
+		ActiveMoveTag = ComboEntryTag;
+		if (const FCombatMoveRow* EntryRow = UGameHelperStatics::GetCombatMove(this, ActiveMoveTag))
+		{
+			ActiveMove = EntryRow;
+		}
+	}
+	ExpireAllPendingEdges(Reason ? Reason : TEXT("外部中止"));
+	RestoreMovementPolicy();
+}
+
+bool UFeelCombatComponent::CheckMoveReadOnlyGates(const FGameplayTag& MoveTag, const FCombatMoveRow*& OutRow, FString* OutRejectReason)
+{
+	OutRow = UGameHelperStatics::GetCombatMove(this, MoveTag);
+	if (!OutRow)
 	{
 		const FString Reason = FString::Printf(TEXT("表里找不到招式 %s"), *MoveTag.ToString());
 		UE_LOG(LogFeel, Warning, TEXT("[FeelCombat] %s"), *Reason);
@@ -2226,10 +2368,14 @@ bool UFeelCombatComponent::ExecuteMove(const FGameplayTag& MoveTag, const FFeelI
 		return false;
 	}
 
-	// =========================================================================
-	// 第一阶段：全部只读门禁检查（任一门禁失败必须在改动 ActiveMove/停止旧蒙太奇前返回，
-	// 防止连段取消被拒时腰斩正在播放的招式或撕裂状态机）
-	// =========================================================================
+	// 0. 破防硬直状态门禁（与 UGA_FeelAttack::ActivationBlockedTags 保持双保险一致）
+	if (IsGuardBroken())
+	{
+		const FString Reason = FString::Printf(TEXT("%s 被拒：破防硬直中"), *MoveTag.ToString());
+		UE_LOG(LogFeel, Display, TEXT("[FeelCombat] %s"), *Reason);
+		if (OutRejectReason) { *OutRejectReason = Reason; }
+		return false;
+	}
 
 	// 1. 武器状态门禁：正在收刀时装备层否决本次起手
 	if (OnMoveStarting.IsBound())
@@ -2247,7 +2393,7 @@ bool UFeelCombatComponent::ExecuteMove(const FGameplayTag& MoveTag, const FFeelI
 	}
 
 	// 2. 资源（气）门禁：只读查询，不扣费；扣费发生在蒙太奇真正播起之后
-	if (Row->QiCost > 0.f || !Row->QiEffectOverride.IsNull())
+	if (OutRow->QiCost > 0.f || !OutRow->QiEffectOverride.IsNull())
 	{
 		UFeelQiComponent* QiComponent = GetOwner() ? GetOwner()->FindComponentByClass<UFeelQiComponent>() : nullptr;
 		if (!QiComponent)
@@ -2257,9 +2403,9 @@ bool UFeelCombatComponent::ExecuteMove(const FGameplayTag& MoveTag, const FFeelI
 			if (OutRejectReason) { *OutRejectReason = Reason; }
 			return false;
 		}
-		if (!QiComponent->CanAffordConfigured(Row->QiEffectOverride, Row->QiCost))
+		if (!QiComponent->CanAffordConfigured(OutRow->QiEffectOverride, OutRow->QiCost))
 		{
-			const float EffectiveCost = QiComponent->ResolveConfiguredCost(Row->QiEffectOverride, Row->QiCost);
+			const float EffectiveCost = QiComponent->ResolveConfiguredCost(OutRow->QiEffectOverride, OutRow->QiCost);
 			const FString Reason = FString::Printf(TEXT("%s 气不足：需要 %.0f（消耗 %.0f + 保留 %.0f），当前 %.0f"),
 				*MoveTag.ToString(), EffectiveCost + QiComponent->ReserveFloor, EffectiveCost, QiComponent->ReserveFloor, QiComponent->GetQi());
 			UE_LOG(LogFeel, Display, TEXT("[FeelCombat] %s，拒绝起手"), *Reason);
@@ -2268,9 +2414,83 @@ bool UFeelCombatComponent::ExecuteMove(const FGameplayTag& MoveTag, const FFeelI
 		}
 	}
 
+	return true;
+}
+
+bool UFeelCombatComponent::ExecuteMove(const FGameplayTag& MoveTag, const FFeelInputIntent& Intent, FString* OutRejectReason)
+{
+	// 原子门禁前置：任何只读门禁失败时绝不触碰运行中的 GA_FeelAttack 或正在播放的招式
+	const FCombatMoveRow* Row = nullptr;
+	if (!CheckMoveReadOnlyGates(MoveTag, Row, OutRejectReason))
+	{
+		return false;
+	}
+
+	// 阶段 G：若 ASC 已授予 GA_FeelAttack，经薄壳 GA 激活以获取真实 FPredictionKey 并同步至服务端
+	if (UAbilitySystemComponent* ASC = ResolveOwnerAbilitySystem())
+	{
+		TArray<FGameplayAbilitySpec*> MatchingSpecs;
+		ASC->GetActivatableGameplayAbilitySpecsByAllMatchingTags(
+			FGameplayTagContainer(TAG_FEEL_ABILITY_ATTACK), MatchingSpecs, /*bOnlyAbilitiesThatSatisfyTagRequirements=*/false);
+
+		if (MatchingSpecs.Num() > 0)
+		{
+			PendingAbilityAttack = FPendingAbilityAttackRequest();
+			PendingAbilityAttack.bPending = true;
+			PendingAbilityAttack.MoveTag = MoveTag;
+			PendingAbilityAttack.Intent = Intent;
+
+			// 标记连段重入，防止 bRetriggerInstancedAbility 结束旧实例时误中止正在过渡的蒙太奇
+			const bool bWasActiveMove = bMoveActive;
+			bRetriggeringAttackAbility = bWasActiveMove;
+			const bool bActivated = ASC->TryActivateAbilitiesByTag(
+				FGameplayTagContainer(TAG_FEEL_ABILITY_ATTACK), /*bAllowRemoteActivation=*/true);
+			bRetriggeringAttackAbility = false;
+			PendingAbilityAttack.bPending = false;
+
+			if (!bActivated || !PendingAbilityAttack.bExecuted)
+			{
+				if (OutRejectReason)
+				{
+					*OutRejectReason = !PendingAbilityAttack.RejectReason.IsEmpty()
+						? PendingAbilityAttack.RejectReason
+						: (IsGuardBroken() ? TEXT("破防硬直中，GAS 拒绝激活攻击") : TEXT("GA_FeelAttack 激活被 GAS 标签拦截"));
+				}
+				return false;
+			}
+			return true;
+		}
+	}
+
+	// 无 ASC / 未授予薄壳 GA 的非 GAS 测试载体：直接走内核
+	return ExecuteMoveInternal(MoveTag, Intent, FPredictionKey(), OutRejectReason, /*bSkipReadOnlyGates=*/true);
+}
+
+bool UFeelCombatComponent::ExecuteMoveInternal(const FGameplayTag& MoveTag, const FFeelInputIntent& Intent,
+	FPredictionKey PredictionKey, FString* OutRejectReason, bool bSkipReadOnlyGates)
+{
+	const FCombatMoveRow* Row = nullptr;
+	if (bSkipReadOnlyGates)
+	{
+		Row = UGameHelperStatics::GetCombatMove(this, MoveTag);
+		if (!Row)
+		{
+			if (OutRejectReason) { *OutRejectReason = FString::Printf(TEXT("表里找不到招式 %s"), *MoveTag.ToString()); }
+			return false;
+		}
+	}
+	else
+	{
+		if (!CheckMoveReadOnlyGates(MoveTag, Row, OutRejectReason))
+		{
+			return false;
+		}
+	}
+
 	// =========================================================================
 	// 第二阶段：全部门禁通过，开始安全切换逻辑状态与蒙太奇
 	// =========================================================================
+	++MoveSessionId;
 
 	UAnimInstance* AnimInstance = nullptr;
 	if (const ACharacter* Character = Cast<ACharacter>(GetOwner()))
@@ -2432,13 +2652,13 @@ bool UFeelCombatComponent::ExecuteMove(const FGameplayTag& MoveTag, const FFeelI
 			{
 				CurrentMontage = Montage;
 
-				// 蒙太奇真的播起来了才扣费：播失败（被自己停掉等）不该白花气
+				// 蒙太奇真的播起来了才扣费（携带 GA 的 FPredictionKey，联机自动支持预测与回滚）
 				if (Row->QiCost > 0.f || !Row->QiEffectOverride.IsNull())
 				{
 					if (UFeelQiComponent* QiComponent = GetOwner() ? GetOwner()->FindComponentByClass<UFeelQiComponent>() : nullptr)
 					{
 						FString SpendReason;
-						if (!QiComponent->SpendConfigured(Row->QiEffectOverride, Row->QiCost, GetOwner(), SpendReason))
+						if (!QiComponent->SpendConfigured(Row->QiEffectOverride, Row->QiCost, GetOwner(), SpendReason, PredictionKey))
 						{
 							UE_LOG(LogFeel, Warning, TEXT("[FeelCombat] %s 扣气失败：%s"), *MoveTag.ToString(), *SpendReason);
 						}
@@ -2936,8 +3156,27 @@ void UFeelCombatComponent::ResolveHit()
 				Recorder->LogEvent(TEXT("hitconfirm"), FString::Printf(TEXT("%s @frame %d"), *GetNameSafe(HitActor), CurrentFrame));
 			}
 
-			Damageable->ApplyHit(Damage, Owner, VictimHitstopFrames);
+			const EFeelHitOutcome HitOutcome = Damageable->ApplyHit(Damage, Owner, VictimHitstopFrames);
 			bHitResolved = true;
+
+			// 阶段 G（气架构 §5.3）：服务端确认命中后回复攻击方气值（拒绝客户端自报命中；被精防弹反时不回气）
+			if (HitOutcome == EFeelHitOutcome::Hit || HitOutcome == EFeelHitOutcome::GuardBroken)
+			{
+				const float GainAmount = ActiveMove ? ActiveMove->QiGainOnHit : 0.f;
+				if (GainAmount > 0.f && Owner->HasAuthority())
+				{
+					if (UFeelQiComponent* QiComp = Owner->FindComponentByClass<UFeelQiComponent>())
+					{
+						QiComp->Gain(GainAmount, Owner);
+					}
+				}
+			}
+			else if (HitOutcome == EFeelHitOutcome::Parried)
+			{
+				UE_LOG(LogFeel, Display, TEXT("[FeelCombat] %s 攻击被 %s 精防弹反（不回气）"),
+					*GetNameSafe(Owner), *GetNameSafe(HitActor));
+			}
+
 			return; // 一招只结算一个目标
 		}
 	}

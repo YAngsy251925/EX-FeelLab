@@ -2,6 +2,10 @@
 
 #include "AbilitySystemComponent.h"
 #include "Feel/Combat/FeelAttributeSet.h"
+#include "Feel/Combat/Abilities/GA_FeelAttack.h"
+#include "Feel/Combat/Abilities/GA_FeelBlock.h"
+#include "Feel/Combat/Abilities/GA_FeelParry.h"
+#include "Feel/Combat/Abilities/GA_GuardBreak.h"
 
 AEXPlayerState::AEXPlayerState()
 {
@@ -17,6 +21,12 @@ AEXPlayerState::AEXPlayerState()
 	AbilitySystem->SetReplicationMode(EGameplayEffectReplicationMode::Mixed);
 
 	FeelAttributes = CreateDefaultSubobject<UFeelAttributeSet>(TEXT("FeelAttributes"));
+
+	// 阶段 G：默认薄壳战斗能力清单（由服务端在 RefreshAbilityActorInfo 幂等授予）
+	DefaultCombatAbilities.Add(UGA_FeelAttack::StaticClass());
+	DefaultCombatAbilities.Add(UGA_FeelBlock::StaticClass());
+	DefaultCombatAbilities.Add(UGA_FeelParry::StaticClass());
+	DefaultCombatAbilities.Add(UGA_GuardBreak::StaticClass());
 
 	UE_LOG(LogTemp, Display, TEXT("[Feel] AEXPlayerState 构造：ASC=%s 属性集=%s NetFreq=%.0fHz"),
 		*GetNameSafe(AbilitySystem), *GetNameSafe(FeelAttributes), GetNetUpdateFrequency());
@@ -41,6 +51,7 @@ void AEXPlayerState::RefreshAbilityActorInfo(APawn* InAvatar)
 
 	// OwnerActor = PlayerState（ASC 的宿主），AvatarActor = Pawn（动画/蒙太奇/骨骼的来源）
 	AbilitySystem->InitAbilityActorInfo(this, InAvatar);
+	GrantDefaultCombatAbilities();
 
 	if (FeelAttributes)
 	{
@@ -76,4 +87,26 @@ void AEXPlayerState::RefreshAbilityActorInfo(APawn* InAvatar)
 		AbilitySystem->GetNumericAttribute(UFeelAttributeSet::GetMaxHealthAttribute()),
 		AbilitySystem->GetNumericAttribute(UFeelAttributeSet::GetQiAttribute()),
 		AbilitySystem->GetNumericAttribute(UFeelAttributeSet::GetMaxQiAttribute()));
+}
+
+void AEXPlayerState::GrantDefaultCombatAbilities()
+{
+	if (bDefaultAbilitiesGranted || !AbilitySystem || !HasAuthority())
+	{
+		return;
+	}
+
+	int32 GrantedCount = 0;
+	for (const TSubclassOf<UGameplayAbility>& AbilityClass : DefaultCombatAbilities)
+	{
+		if (AbilityClass)
+		{
+			AbilitySystem->GiveAbility(FGameplayAbilitySpec(AbilityClass, 1, INDEX_NONE, this));
+			++GrantedCount;
+		}
+	}
+
+	bDefaultAbilitiesGranted = true;
+	UE_LOG(LogTemp, Display, TEXT("[Feel] AEXPlayerState %s 已授予 %d 项阶段 G 默认战斗能力"),
+		*GetNameSafe(this), GrantedCount);
 }

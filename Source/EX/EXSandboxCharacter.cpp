@@ -12,8 +12,11 @@
 #include "Feel/Combat/FeelQiComponent.h"
 #include "Feel/Combat/FeelFocusComponent.h"
 #include "Feel/Combat/FeelAttributeSet.h"
+#include "Feel/Combat/FeelDamageableComponent.h"
+#include "Feel/Combat/FeelTrainingDummy.h"
 #include "AbilitySystemComponent.h"
 #include "EXPlayerState.h"
+#include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 
 AEXSandboxCharacter::AEXSandboxCharacter(const FObjectInitializer& ObjectInitializer)
@@ -34,6 +37,8 @@ AEXSandboxCharacter::AEXSandboxCharacter(const FObjectInitializer& ObjectInitial
 	QiComponent = CreateDefaultSubobject<UFeelQiComponent>(TEXT("FeelQi"));
 
 	Focus = CreateDefaultSubobject<UFeelFocusComponent>(TEXT("Focus"));
+
+	Damageable = CreateDefaultSubobject<UFeelDamageableComponent>(TEXT("Damageable"));
 
 	// 3C CameraModeStack 组件：默认 bAutoActivate=false，保持 GASP 蓝图相机为默认视角；
 	// 运行时可通过 EX.Camera.UseModeStack 1 或 SetUseEXCameraModeStack(true) 一键热切换对比。
@@ -97,6 +102,70 @@ static FAutoConsoleCommandWithWorldAndArgs GEXCameraUseModeStackCmd(
 			if (AEXSandboxCharacter* Char = Cast<AEXSandboxCharacter>(PC->GetPawn()))
 			{
 				Char->SetUseEXCameraModeStack(bEnable);
+			}
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GFeelBlockCmd(
+	TEXT("Feel.Block"),
+	TEXT("阶段 G 调试：开启/关闭格挡能力 GA_FeelBlock（1=开始格挡，0=退出格挡）"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World) { return; }
+		const bool bStart = (Args.Num() == 0) || (FCString::Atoi(*Args[0]) != 0);
+		if (APlayerController* PC = World->GetFirstPlayerController())
+		{
+			if (AEXSandboxCharacter* Char = Cast<AEXSandboxCharacter>(PC->GetPawn()))
+			{
+				if (UFeelCombatComponent* CombatComp = Char->GetFeelCombat())
+				{
+					if (bStart) { CombatComp->StartBlock(); }
+					else { CombatComp->StopBlock(); }
+				}
+			}
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GFeelParryCmd(
+	TEXT("Feel.Parry"),
+	TEXT("阶段 G 调试：触发 120ms 精防窗口 GA_FeelParry"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World) { return; }
+		if (APlayerController* PC = World->GetFirstPlayerController())
+		{
+			if (AEXSandboxCharacter* Char = Cast<AEXSandboxCharacter>(PC->GetPawn()))
+			{
+				if (UFeelCombatComponent* CombatComp = Char->GetFeelCombat())
+				{
+					CombatComp->TryParry();
+				}
+			}
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GFeelSimIncomingHitCmd(
+	TEXT("Feel.SimIncomingHit"),
+	TEXT("阶段 G 调试：模拟敌人/木桩攻击玩家（参数：[Damage=20] [GuardQiDamage=25]），验证格挡/破防/精防削敌气"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World) { return; }
+		const float Damage = Args.Num() >= 1 ? FCString::Atof(*Args[0]) : 20.f;
+		const float GuardQi = Args.Num() >= 2 ? FCString::Atof(*Args[1]) : 25.f;
+		if (APlayerController* PC = World->GetFirstPlayerController())
+		{
+			if (AEXSandboxCharacter* Char = Cast<AEXSandboxCharacter>(PC->GetPawn()))
+			{
+				if (UFeelDamageableComponent* VictimDmg = Char->GetDamageable())
+				{
+					AActor* Attacker = nullptr;
+					for (TActorIterator<AFeelTrainingDummy> It(World); It; ++It)
+					{
+						Attacker = *It;
+						break;
+					}
+					VictimDmg->ApplyHit(Damage, Attacker, 4, GuardQi);
+				}
 			}
 		}
 	}));

@@ -141,9 +141,9 @@ FGameplayAttributeData MaxQi;     // 上限，默认 100
 | 2 | `UFeelQiComponent` 门禁/结算（无 Tick、含 `FPredictionKey` 校验与 GE 覆盖解析缓存） | 气不足返回可读原因且不改数值；客户端无键不静默假成功 | **已落地并编译通过** |
 | 3 | 原生 `UGE_QiChange`（`SetByCaller(Data.Qi)`）全走 GE 管线 | PIE 实测 `100 -> 40 -> 100 -> 40` 通过 | **已实测通过** |
 | 4 | 重击表驱动 `QiCost=60` + `ExecuteMove` 原子门禁（先门禁后停旧招，单次拒绝计数） | 连段气不足按重击不中断轻击，G4 守恒式成立 | **已落地并编译通过，待 PIE 复测** |
-| 5 | F 阶段基线（`metrics.json` + `-nullrhi` 边界单测） | 同一场景两次 Δ ≤ 1 帧；所有单测通过 | 待做（G 之前必做） |
-| 6 | **阶段 G**：薄壳 GA 接入（`GA_FeelAttack` + 命中回气 `QiGainOnHit` + `GA_FeelBlock`/`GA_GuardBreak`/`GA_FeelParry`） | 招式/格挡/精防全走 GA + ASC Tag；不退化手感指标 | 规划定型 |
-| 7 | **阶段 H**：联机竖切（2-Player PIE + 0/50/100/150ms 延迟模拟） | 产出 S13 延迟退化曲线（激活成功率、预测回滚率、A1 延迟） | 规划定型 |
+| 5 | F 阶段基线（`metrics.json` + `-nullrhi` 边界单测） | 同一场景两次 Δ ≤ 1 帧；所有单测通过 | `-nullrhi` 边界单测已全绿，`metrics.json` 导出待补 |
+| 6 | **阶段 G**：薄壳 GA 接入（`GA_FeelAttack` + 命中回气 `QiGainOnHit` + `GA_FeelBlock`/`GA_GuardBreak`/`GA_FeelParry`） | 招式/格挡/精防全走 GA + ASC Tag；不退化手感指标 | **已落地并通过 11/11 无头自动化测试** |
+| 7 | **阶段 H**：联机竖切（2-Player PIE + 0/50/100/150ms 延迟模拟） | 产出 S13 延迟退化曲线（激活成功率、预测回滚率、A1 延迟） | 下一阶段待做 |
 
 ---
 

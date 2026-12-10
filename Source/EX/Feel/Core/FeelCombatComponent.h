@@ -18,6 +18,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "GameplayTagContainer.h"
+#include "GameplayPrediction.h"
 #include "Feel/FeelTypes.h"
 #include "Feel/Data/FeelTableRows.h"
 #include "Feel/Data/FeelMoveTiming.h"
@@ -172,6 +173,43 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Feel")
 	bool IsMoveActive() const { return bMoveActive; }
 
+	// ---- 阶段 G：薄壳 GAS 能力接口（供 GA_FeelAttack / 格挡 / 精防 / 控制台使用）----
+
+	/** 激活薄壳格挡能力（GA_FeelBlock：无限周期耗气 + State.Combat.Blocking） */
+	UFUNCTION(BlueprintCallable, Category = "Feel|GAS")
+	bool StartBlock();
+
+	/** 退出格挡（结束 GA_FeelBlock，移除周期耗气 GE 与 CMC 策略） */
+	UFUNCTION(BlueprintCallable, Category = "Feel|GAS")
+	void StopBlock();
+
+	/** 触发 120ms 精防窗口（GA_FeelParry：Duration GE 授予 State.Combat.ParryWindow） */
+	UFUNCTION(BlueprintCallable, Category = "Feel|GAS")
+	bool TryParry();
+
+	UFUNCTION(BlueprintPure, Category = "Feel|GAS")
+	bool IsBlocking() const;
+
+	UFUNCTION(BlueprintPure, Category = "Feel|GAS")
+	bool IsInParryWindow() const;
+
+	UFUNCTION(BlueprintPure, Category = "Feel|GAS")
+	bool IsGuardBroken() const;
+
+	/** 供 UGA_FeelAttack::ActivateAbility 在预测窗口内执行真正出招与带 PredictionKey 的扣气 */
+	bool ExecuteMoveInternal(const FGameplayTag& MoveTag, const FFeelInputIntent& Intent,
+		FPredictionKey PredictionKey, FString* OutRejectReason = nullptr, bool bSkipReadOnlyGates = false);
+
+	/** 外部取消/破防/服务端预测回滚时对称中止当前招式 */
+	void AbortActiveMove(const TCHAR* Reason);
+
+	/** 供 UGA_FeelAttack 取出由 ExecuteMove 同步派发的待执行招式请求 */
+	bool ConsumePendingAbilityAttack(FGameplayTag& OutMoveTag, FFeelInputIntent& OutIntent);
+	void ReportPendingAbilityAttackResult(bool bExecuted, const FString& RejectReason);
+	bool IsRetriggeringAttackAbility() const { return bRetriggeringAttackAbility; }
+	uint64 GetMoveSessionId() const { return MoveSessionId; }
+	FGameplayTag GetDefaultEntryMoveTag() const { return ComboEntryTag.IsValid() ? ComboEntryTag : ActiveMoveTag; }
+
 	/**
 	 * 朝向是否应被战斗层锁定（供角色蓝图 UpdateRotation_PreCMC 做单一守卫，
 	 * 将"攻击期禁止跟随相机转向"与动画资产是否勾选 RootMotion 彻底解耦）。
@@ -307,8 +345,10 @@ protected:
 
 private:
 	// ---- 仲裁：顿帧缓冲 + 招式分段判定（Buffer 窗口已拆除：严格按 FeelSegment 分段）----
-	/** 真正出招；门禁失败或招式行不存在时**不改动现有招式状态**并返回 false，由调用方统一记拒绝以维持守恒式 */
+	/** 真正出招入口：存在已授予的 GA_FeelAttack 时经 GAS 激活（带 FPredictionKey），否则直跑内核；门禁失败不改动现态 */
 	bool ExecuteMove(const FGameplayTag& MoveTag, const FFeelInputIntent& Intent, FString* OutRejectReason = nullptr);
+	bool CheckMoveReadOnlyGates(const FGameplayTag& MoveTag, const FCombatMoveRow*& OutRow, FString* OutRejectReason);
+	class UAbilitySystemComponent* ResolveOwnerAbilitySystem() const;
 	void BufferEdge(const FFeelInputIntent& Intent, const TCHAR* Source);
 	void Redeem(const FCombatWindowState& State);
 	/** 窗口开启首帧回查 FEXInputTrace 过去 PreInputBufferSeconds 内未消费的合法按下（v3.1 轻量预输入缓冲） */
@@ -558,6 +598,19 @@ private:
 private:
 	/** 本地镜像：记录由本组件写入 ASC 的松散状态标签，保证 EndPlay / 退出状态时严格对称归还 */
 	FGameplayTagContainer AppliedStateTags;
+
+	/** 阶段 G：同步经由 UGA_FeelAttack 激活的待执行请求与会话追踪 */
+	struct FPendingAbilityAttackRequest
+	{
+		bool bPending = false;
+		FGameplayTag MoveTag;
+		FFeelInputIntent Intent;
+		bool bExecuted = false;
+		FString RejectReason;
+	};
+	FPendingAbilityAttackRequest PendingAbilityAttack;
+	bool bRetriggeringAttackAbility = false;
+	uint64 MoveSessionId = 0;
 
 	/** 无 UFeelDebugHarnessComponent 时的兜底行引用（防止老测试 Actor 空引用崩溃） */
 	FFeelCsvRow FallbackCsvRow;

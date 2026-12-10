@@ -15,6 +15,7 @@
 
 class UAbilitySystemComponent;
 class UFeelAttributeSet;
+class UGameplayAbility;
 
 UCLASS()
 class EX_API AEXPlayerState : public APlayerState, public IAbilitySystemInterface
@@ -32,10 +33,20 @@ public:
 	/** 把 ASC 的 ActorInfo 指向指定的 Pawn（Pawn 在 Possess 后调用） */
 	void RefreshAbilityActorInfo(APawn* InAvatar);
 
+	/** 阶段 G：在服务端权威授予默认战斗薄壳 GA（幂等，换 Pawn 不重复授予） */
+	void GrantDefaultCombatAbilities();
+
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feel|Attributes")
 	TObjectPtr<UAbilitySystemComponent> AbilitySystem;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feel|Attributes")
 	TObjectPtr<UFeelAttributeSet> FeelAttributes;
+
+	/** 默认授予的薄壳战斗能力（GA_FeelAttack / GA_FeelBlock / GA_FeelParry / GA_GuardBreak） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Feel|Abilities")
+	TArray<TSubclassOf<UGameplayAbility>> DefaultCombatAbilities;
+
+private:
+	bool bDefaultAbilitiesGranted = false;
 };

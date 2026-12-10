@@ -157,6 +157,13 @@ struct EX_API FCombatMoveRow : public FTableRowBase
 	float QiCost = 0.f;
 
 	/**
+	 * 服务端确认命中目标后的回气量（阶段 G：命中回气，拒绝客户端自报命中）。
+	 * 默认 10：轻/重击命中木桩或敌人后自动为攻击方回复气值；设为 0 表示该招不回气。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "7.资源", meta = (ClampMin = "0"))
+	float QiGainOnHit = 10.f;
+
+	/**
 	 * 可选：本招专用的气 GE 资产（手建的 UGameplayEffect 蓝图）。
 	 * 填了就**忽略 QiCost**，改用该资产自带的 Modifier 幅度；留空走内置 UGE_QiChange + QiCost。
 	 * 用途：这一招要额外的 GrantedTags / Cue / 特殊结算时，把逻辑放进资产而不是代码。

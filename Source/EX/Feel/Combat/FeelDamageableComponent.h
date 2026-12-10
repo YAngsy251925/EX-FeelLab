@@ -9,6 +9,18 @@
 #include "FeelDamageableComponent.generated.h"
 
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnFeelDamaged, float /*Damage*/, AActor* /*Instigator*/);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnFeelParried, AActor* /*Attacker*/, float /*ShreddedQi*/);
+
+/** 阶段 G：受击裁决结果（区分正常命中、格挡、同帧破防与 120ms 精防弹反） */
+UENUM(BlueprintType)
+enum class EFeelHitOutcome : uint8
+{
+	Ignored		UMETA(DisplayName = "已忽略（死亡或无效）"),
+	Hit			UMETA(DisplayName = "正常命中"),
+	Blocked		UMETA(DisplayName = "格挡成功"),
+	GuardBroken	UMETA(DisplayName = "格挡气空破防"),
+	Parried		UMETA(DisplayName = "精防弹反成功"),
+};
 
 class UAbilitySystemComponent;
 class UGameplayEffect;
@@ -26,7 +38,18 @@ public:
 	virtual void BeginPlay() override;
 
 	UFUNCTION(BlueprintCallable, Category = "Feel|Damage")
-	void ApplyHit(float Damage, AActor* Instigator, int32 VictimHitstopFrames = 0);
+	EFeelHitOutcome ApplyHit(float Damage, AActor* Instigator, int32 VictimHitstopFrames = 0, float GuardQiDamage = 25.f);
+
+	/** 精防 120ms 窗口内成功弹反时削减攻击方的气量 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feel|Damage", meta = (ClampMin = "0.0"))
+	float ParryShredQi = 30.f;
+
+	/** 格挡未破防时的伤害穿透倍率（默认 0 = 全额免伤） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feel|Damage", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float BlockDamageMultiplier = 0.f;
+
+	/** 精防成功广播（供反击窗口与表现层订阅） */
+	FOnFeelParried OnParried;
 
 	/** 有 ASC + UFeelAttributeSet 时读属性；否则退回组件内血量（非 GAS 载体） */
 	UFUNCTION(BlueprintPure, Category = "Feel|Damage")

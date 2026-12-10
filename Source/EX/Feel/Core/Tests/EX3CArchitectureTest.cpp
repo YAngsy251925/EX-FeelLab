@@ -17,13 +17,69 @@
 #include "EXPlayerState.h"
 #include "EXSandboxCharacter.h"
 #include "Feel/Combat/FeelAttributeSet.h"
+#include "Feel/Combat/FeelDamageableComponent.h"
 #include "Feel/Combat/FeelGameplayTags.h"
 #include "Feel/Combat/FeelQiComponent.h"
 #include "Feel/Combat/FeelQiEffects.h"
+#include "Feel/Combat/FeelTrainingDummy.h"
+#include "Feel/Core/FeelCombatComponent.h"
 #include "Feel/Debug/FeelDebugHarnessComponent.h"
 #include "Input/EXInputSubsystem.h"
 #include "Input/EXInputTags.h"
 #include "Input/EXInputTrace.h"
+
+namespace
+{
+	/** 隔离测试世界 RAII 封装：自动注册与注销 GEngine WorldContext，支持多步 Tick 驱动真实 GAS 定时器 */
+	struct FEXScopedTestWorld
+	{
+		UWorld* World = nullptr;
+
+		FEXScopedTestWorld()
+		{
+			World = UWorld::CreateWorld(EWorldType::Game, /*bInformEngineOfWorld=*/false);
+			if (World && GEngine)
+			{
+				FWorldContext& Ctx = GEngine->CreateNewWorldContext(EWorldType::Game);
+				Ctx.SetCurrentWorld(World);
+				World->InitializeActorsForPlay(FURL());
+			}
+		}
+
+		~FEXScopedTestWorld()
+		{
+			if (World)
+			{
+				if (GEngine)
+				{
+					GEngine->DestroyWorldContext(World);
+				}
+				World->DestroyWorld(false);
+				World = nullptr;
+			}
+		}
+
+		void StepTime(float TotalSeconds, float StepDt = 0.05f) const
+		{
+			if (!World || TotalSeconds <= 0.f)
+			{
+				return;
+			}
+			// FTimerManager::Tick 首帧将 PendingTimerSet 激活进 ActiveTimerHeap，且同帧 GFrameCounter 相同会早退
+			++GFrameCounter;
+			World->Tick(LEVELTICK_All, 0.001f);
+
+			float Remaining = TotalSeconds;
+			while (Remaining > KINDA_SMALL_NUMBER)
+			{
+				const float Dt = FMath::Min(StepDt, Remaining);
+				++GFrameCounter;
+				World->Tick(LEVELTICK_All, Dt);
+				Remaining -= Dt;
+			}
+		}
+	};
+}
 
 // ============================================================================
 // 1. Controls: FEXInputTrace 环形覆盖、时间窗查询与结局改写
@@ -384,6 +440,212 @@ bool FEX3CTagBusIntegrationTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("ResetCsv 后应为 0 行"), Harness->GetCsvRowCount(), 0);
 
 	TestWorld->DestroyWorld(false);
+	return true;
+}
+
+// ============================================================================
+// 8. Stage G: 薄壳 GA_FeelBlock 周期耗气 + 同帧格挡受击气空触发 GA_GuardBreak + CMC(100) + 互斥拦截
+// ============================================================================
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEX3CGASBlockAndGuardBreakTest, "EX.3C.GAS.BlockDrainAndGuardBreak",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEX3CGASBlockAndGuardBreakTest::RunTest(const FString& Parameters)
+{
+	FEXScopedTestWorld Scoped;
+	UWorld* TestWorld = Scoped.World;
+	TestNotNull(TEXT("应成功创建测试 UWorld"), TestWorld);
+	if (!TestWorld)
+	{
+		return false;
+	}
+
+	AEXPlayerState* PS = TestWorld->SpawnActor<AEXPlayerState>();
+	AEXSandboxCharacter* Char = TestWorld->SpawnActor<AEXSandboxCharacter>();
+	AFeelTrainingDummy* Dummy = TestWorld->SpawnActor<AFeelTrainingDummy>();
+	if (!PS || !Char || !Dummy)
+	{
+		return false;
+	}
+
+	Char->SetPlayerState(PS);
+	PS->RefreshAbilityActorInfo(Char);
+
+	UAbilitySystemComponent* ASC = Char->GetAbilitySystemComponent();
+	UFeelCombatComponent* Combat = Char->GetFeelCombat();
+	UFeelDamageableComponent* Damageable = Char->GetDamageable();
+	UEXCharacterMovementComponent* CMC = Char->GetEXCharacterMovement();
+	TestNotNull(TEXT("ASC 有效"), ASC);
+	TestNotNull(TEXT("Combat 有效"), Combat);
+	TestNotNull(TEXT("Damageable 有效"), Damageable);
+	TestNotNull(TEXT("CMC 有效"), CMC);
+
+	// 1) 激活薄壳 GA_FeelBlock：授予 State.Combat.Blocking，并向 CMC 压入 FeelBlock(Priority=40)
+	TestTrue(TEXT("StartBlock 应成功激活 GA_FeelBlock"), Combat->StartBlock());
+	TestTrue(TEXT("应持有 State.Combat.Blocking 标签"), ASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_BLOCKING));
+	TestTrue(TEXT("CMC 应压入 FeelBlock 策略"), CMC->HasMovementPolicy(TEXT("FeelBlock")));
+	TestEqual(TEXT("格挡态转向策略应为 ControllerDesired"),
+		CMC->GetActiveMovementPolicy().RotationPolicy, EEXRotationPolicy::ControllerDesired);
+
+	// 2) 推进世界 0.25s（> 0.20s 周期）：UGE_QiDrainBlocking 周期自动扣 4 气（零 Tick 轮询）
+	Scoped.StepTime(0.25f, 0.05f);
+	const float QiAfterDrain = Char->GetQi()->GetQi();
+	TestTrue(TEXT("格挡周期 GE 应已扣气（100 -> 96）"), QiAfterDrain < 99.f && FMath::IsNearlyEqual(QiAfterDrain, 96.f, 0.1f));
+
+	// 3) 格挡中受击（未气空）：扣 25 格挡气，免伤（Health 保持 100）
+	const EFeelHitOutcome BlockOutcome = Damageable->ApplyHit(20.f, Dummy, 0, 25.f);
+	TestEqual(TEXT("未破防格挡应返回 Blocked"), BlockOutcome, EFeelHitOutcome::Blocked);
+	TestEqual(TEXT("格挡未破防时 Health 应保持 100"), Damageable->GetHealth(), 100.f);
+	TestTrue(TEXT("格挡受击后 Qi 应降至 71"), FMath::IsNearlyEqual(Char->GetQi()->GetQi(), 71.f, 0.1f));
+
+	// 4) 格挡中受重击致气空（71 - 80 -> 0）：同帧触发 Event.Combat.GuardBreak → GA_GuardBreak
+	const EFeelHitOutcome BreakOutcome = Damageable->ApplyHit(15.f, Dummy, 0, 80.f);
+	TestEqual(TEXT("气空受击应返回 GuardBroken"), BreakOutcome, EFeelHitOutcome::GuardBroken);
+	TestTrue(TEXT("气应归零"), FMath::IsNearlyEqual(Char->GetQi()->GetQi(), 0.f, 0.01f));
+	TestFalse(TEXT("破防应自动取消格挡并移除 State.Combat.Blocking"), ASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_BLOCKING));
+	TestTrue(TEXT("应授予 State.Combat.GuardBroken"), ASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_GUARD_BROKEN));
+	TestTrue(TEXT("CMC 应压入最高优先级 FeelGuardBreak(100) 策略"), CMC->HasMovementPolicy(TEXT("FeelGuardBreak")));
+	TestTrue(TEXT("破防硬直期间 CMC 应锁向且禁水平输入"),
+		CMC->IsRotationLockedByPolicy() && !CMC->GetActiveMovementPolicy().bAllowMoveInput);
+
+	// 5) 破防互斥铁律（气架构 §7.3）：GuardBroken 期间禁止起格挡、精防与攻击能力
+	TestFalse(TEXT("破防期间禁止重新 StartBlock"), Combat->StartBlock());
+	TestFalse(TEXT("破防期间禁止 TryParry"), Combat->TryParry());
+	TestFalse(TEXT("破防期间 GAS 拒绝激活 GA_FeelAttack"),
+		ASC->TryActivateAbilitiesByTag(FGameplayTagContainer(TAG_FEEL_ABILITY_ATTACK), false));
+
+	// 6) 纯气空破防验证（不写血量铁律 §7.7）：推进 1.6s 自然结束破防，再由纯耗气归零触发破防不得修改 Health
+	Scoped.StepTime(1.6f, 0.05f);
+	TestFalse(TEXT("1.6s 后破防硬直应自然到期"), ASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_GUARD_BROKEN));
+	TestFalse(TEXT("破防到期后应自动弹出 FeelGuardBreak 策略"), CMC->HasMovementPolicy(TEXT("FeelGuardBreak")));
+
+	ASC->SetNumericAttributeBase(UFeelAttributeSet::GetHealthAttribute(), 100.f);
+	ASC->SetNumericAttributeBase(UFeelAttributeSet::GetQiAttribute(), 4.f);
+	TestTrue(TEXT("有气时应可重新 StartBlock"), Combat->StartBlock());
+	Scoped.StepTime(0.25f, 0.05f); // 4 -> 0 纯周期耗空触发破防
+	TestTrue(TEXT("纯周期耗气归零应触发破防"), ASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_GUARD_BROKEN));
+	TestEqual(TEXT("纯破防绝不得修改 Health（保持 100）"), Damageable->GetHealth(), 100.f);
+
+	return true;
+}
+
+// ============================================================================
+// 9. Stage G: 120ms 精防窗口（GA_FeelParry）弹反免伤免扣气 + 削敌气（Dummy ASC 统一通道）+ 自动过期
+// ============================================================================
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEX3CGASParryShredsAttackerQiTest, "EX.3C.GAS.ParryShredsAttackerQi",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEX3CGASParryShredsAttackerQiTest::RunTest(const FString& Parameters)
+{
+	FEXScopedTestWorld Scoped;
+	UWorld* TestWorld = Scoped.World;
+	TestNotNull(TEXT("应成功创建测试 UWorld"), TestWorld);
+	if (!TestWorld)
+	{
+		return false;
+	}
+
+	AEXPlayerState* PS = TestWorld->SpawnActor<AEXPlayerState>();
+	AEXSandboxCharacter* Char = TestWorld->SpawnActor<AEXSandboxCharacter>();
+	AFeelTrainingDummy* Dummy = TestWorld->SpawnActor<AFeelTrainingDummy>();
+	if (!PS || !Char || !Dummy)
+	{
+		return false;
+	}
+
+	Char->SetPlayerState(PS);
+	PS->RefreshAbilityActorInfo(Char);
+
+	// 确保木桩 ASC 与 Qi=100 就绪
+	UAbilitySystemComponent* DummyASC = Dummy->GetAbilitySystemComponent();
+	TestNotNull(TEXT("Dummy 应持有 ASC"), DummyASC);
+	DummyASC->InitAbilityActorInfo(Dummy, Dummy);
+	DummyASC->SetNumericAttributeBase(UFeelAttributeSet::GetMaxQiAttribute(), 100.f);
+	DummyASC->SetNumericAttributeBase(UFeelAttributeSet::GetQiAttribute(), 100.f);
+
+	UAbilitySystemComponent* PlayerASC = Char->GetAbilitySystemComponent();
+	UFeelCombatComponent* Combat = Char->GetFeelCombat();
+	UFeelDamageableComponent* Damageable = Char->GetDamageable();
+
+	// 1) 点按开启 120ms 精防窗口
+	TestTrue(TEXT("TryParry 应激活 GA_FeelParry"), Combat->TryParry());
+	TestTrue(TEXT("应授予 State.Combat.ParryWindow"), PlayerASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_PARRY_WINDOW));
+
+	// 2) 窗口内重复点按应被 ActivationBlockedTags(ParryWindow) 阻止
+	TestFalse(TEXT("精防窗口内不得叠放重复精防"), Combat->TryParry());
+
+	// 3) 窗口内受击：精防成功 → 玩家 0 伤 0 耗气，木桩被削 30 气（100 -> 70）
+	bool bParryDelegateFired = false;
+	float DelegateShred = 0.f;
+	Damageable->OnParried.AddLambda([&](AActor* Attacker, float Shredded)
+	{
+		bParryDelegateFired = (Attacker == Dummy);
+		DelegateShred = Shredded;
+	});
+
+	const EFeelHitOutcome Outcome = Damageable->ApplyHit(30.f, Dummy, 4, 25.f);
+	TestEqual(TEXT("窗口内受击应返回 Parried"), Outcome, EFeelHitOutcome::Parried);
+	TestTrue(TEXT("OnParried 广播应携带攻击方与削气量"), bParryDelegateFired && FMath::IsNearlyEqual(DelegateShred, 30.f, 0.1f));
+	TestEqual(TEXT("精防后玩家 Health 应保持 100"), Damageable->GetHealth(), 100.f);
+	TestEqual(TEXT("精防后玩家 Qi 应保持 100"), Char->GetQi()->GetQi(), 100.f);
+	TestTrue(TEXT("木桩 Qi 应被精防削至 70"),
+		FMath::IsNearlyEqual(DummyASC->GetNumericAttribute(UFeelAttributeSet::GetQiAttribute()), 70.f, 0.1f));
+
+	// 4) 推进 0.15s（> 120ms）：精防窗口 Duration GE 自动到期卸载标签
+	Scoped.StepTime(0.15f, 0.03f);
+	TestFalse(TEXT("120ms 后 State.Combat.ParryWindow 应自动消失"),
+		PlayerASC->HasMatchingGameplayTag(TAG_FEEL_STATE_COMBAT_PARRY_WINDOW));
+
+	return true;
+}
+
+// ============================================================================
+// 10. Stage G: ReserveFloor 精确边界（Qi == Cost + Floor）与命中回气（QiGainOnHit）
+// ============================================================================
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEX3CGASQiBoundaryAndGainTest, "EX.3C.GAS.QiReserveFloorAndGainOnHit",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEX3CGASQiBoundaryAndGainTest::RunTest(const FString& Parameters)
+{
+	FEXScopedTestWorld Scoped;
+	UWorld* TestWorld = Scoped.World;
+	TestNotNull(TEXT("应成功创建测试 UWorld"), TestWorld);
+	if (!TestWorld)
+	{
+		return false;
+	}
+
+	AEXPlayerState* PS = TestWorld->SpawnActor<AEXPlayerState>();
+	AEXSandboxCharacter* Char = TestWorld->SpawnActor<AEXSandboxCharacter>();
+	if (!PS || !Char)
+	{
+		return false;
+	}
+
+	Char->SetPlayerState(PS);
+	PS->RefreshAbilityActorInfo(Char);
+
+	UAbilitySystemComponent* ASC = Char->GetAbilitySystemComponent();
+	UFeelQiComponent* QiComp = Char->GetQi();
+	TestNotNull(TEXT("QiComp 有效"), QiComp);
+
+	// 精确边界：Qi = 80, ReserveFloor = 20, Heavy Cost = 60 → Qi == Cost + Floor 必须放行
+	ASC->SetNumericAttributeBase(UFeelAttributeSet::GetQiAttribute(), 80.f);
+	TestTrue(TEXT("精确边界 Qi=80, Cost=60, Floor=20 应允许"), QiComp->CanAfford(60.f));
+	TestFalse(TEXT("超界 Cost=60.5 应拒绝"), QiComp->CanAfford(60.5f));
+
+	FString Reason;
+	TestTrue(TEXT("边界 Spend(60) 应成功"), QiComp->Spend(60.f, Char, Reason));
+	TestTrue(TEXT("扣气后 Qi 应精确停在 ReserveFloor(20)"), FMath::IsNearlyEqual(QiComp->GetQi(), 20.f, 0.01f));
+
+	// 处于 ReserveFloor 时禁止继续主动消费，且失败不得改动 Qi
+	TestFalse(TEXT("Qi=20 时 Spend(1) 必须拒绝"), QiComp->Spend(1.f, Char, Reason));
+	TestFalse(TEXT("拒绝必须返回可读原因"), Reason.IsEmpty());
+	TestTrue(TEXT("被拒后 Qi 仍保持 20"), FMath::IsNearlyEqual(QiComp->GetQi(), 20.f, 0.01f));
+
+	// 命中回气（模拟服务端确认命中后的 QiGainOnHit = 10）
+	TestTrue(TEXT("Gain(10) 应成功回气"), QiComp->Gain(10.f, Char));
+	TestTrue(TEXT("回气后 Qi 应为 30"), FMath::IsNearlyEqual(QiComp->GetQi(), 30.f, 0.01f));
+
 	return true;
 }
 

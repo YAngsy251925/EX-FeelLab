@@ -7,6 +7,17 @@
 > (33) 及更早的条目（约 380 行）未能恢复。下面 (36)(35) 为逐字保留，(34) 只保留了标题与部分正文。
 > 若本机有卷影副本 / OneDrive 历史版本，请优先从那里恢复完整文件。
 
+## 2026-12-10（M4 · 阶段 G）— 薄壳 GAS 战斗能力全闭环（预测攻击 / 格挡耗气 / 120ms 精防 / 破防硬直 / 命中回气）
+
+- **原生标签与 GE 集合**：`EXInputTags` 增 `EX.Input.Block / Parry`；`FeelGameplayTags` 增 `Ability.Combat.*` 与 `Event.Combat.GuardBreak / ParrySuccess`；`FeelQiEffects` 新增基于 UE 5.8 `UTargetTagsGameplayEffectComponent` 的 `UGE_QiDrainBlocking`（Infinite + 0.2s 周期耗气）、`UGE_ParryWindow`（120ms Duration）与 `UGE_GuardBreak`（1.5s Duration，绝不写血量）。
+- **四项薄壳 GA（`Source/EX/Feel/Combat/Abilities/`）**：
+  - `UGA_FeelAttack`（LocalPredicted + `bRetriggerInstancedAbility`）：前置只读门禁保原子性，连段重入防误中止，向 `SpendConfigured` 透传真实 `FPredictionKey`，外部取消/破防/服务端预测回滚对称中止招式；
+  - `UGA_FeelBlock`（LocalPredicted）：应用周期耗气 GE 并向 `UEXCharacterMovementComponent` 压入 `FeelBlock(Priority=40)`；
+  - `UGA_FeelParry`（LocalPredicted）：开启 120ms 精防窗口，阻断重叠点按；
+  - `UGA_GuardBreak`（ServerInitiated）：响应 `UFeelAttributeSet::PostGameplayEffectExecute` 气归零派发的 `Event.Combat.GuardBreak`，自动取消格挡/攻击/精防并压入 `FeelGuardBreak(Priority=100)` 锁死策略。
+- **命中回气与受击裁决**：`FCombatMoveRow` 新增 `QiGainOnHit`（默认 `10`），`UFeelCombatComponent::ResolveHit` 仅在权威端确认命中后回气（被精防不回气）；`UFeelDamageableComponent::ApplyHit` 返回 `EFeelHitOutcome` 并严格遵守精防 120ms 免伤免耗气削敌气（统一走 `UGE_QiChange`）与“同帧先判格挡耗气/破防再结算伤害”；`AEXSandboxCharacter` 挂载 `UFeelDamageableComponent` 与 `Feel.Block / Feel.Parry / Feel.SimIncomingHit` 调试命令；`AEXPlayerState` 权威幂等授予 4 项默认能力。
+- **验证**：新增 3 项阶段 G 无头测试（`BlockDrainAndGuardBreak` / `ParryShredsAttackerQi` / `QiReserveFloorAndGainOnHit`），全套 `EX.3C+EX.Feel` 共 **11 / 11** 自动化测试通过。
+
 ## 2026-12-10（M3）— 3C 端到端接线（Tag 状态总线 / CMC 实机接管 / CombatBias 相机 / 剥离 DebugHarness）
 
 - **3C 状态总线（`FeelGameplayTags`）**：新增原生标签 `State.Combat.Attacking / Dodging / Blocking / ParryWindow / GuardBroken / RotationLocked`，由 `UFeelCombatComponent` 维护本地镜像严格对称同步至 ASC。
