@@ -52,6 +52,7 @@ void UFeelTuningSubsystem::LoadFromIni()
 	}
 	GConfig->GetBool(TEXT("FeelLab"), TEXT("EnableHitstop"), Tuning.bEnableHitstop, GGameIni);
 	GConfig->GetInt(TEXT("FeelLab"), TEXT("MaxBufferFrames"), Tuning.MaxBufferFrames, GGameIni);
+	GConfig->GetFloat(TEXT("FeelLab"), TEXT("PreInputBufferSeconds"), Tuning.PreInputBufferSeconds, GGameIni);
 	GConfig->GetBool(TEXT("FeelLab"), TEXT("AutoHitstopOnActive"), Tuning.bAutoHitstopOnActive, GGameIni);
 	GConfig->GetBool(TEXT("FeelLab"), TEXT("ShowDebugPanel"), Tuning.bShowDebugPanel, GGameIni);
 }
@@ -100,6 +101,11 @@ bool UFeelTuningSubsystem::SetByName(const FString& Key, const FString& Value)
 		Tuning.MaxBufferFrames = FMath::Clamp(FCString::Atoi(*Value), 0, 60);
 		bOk = true;
 	}
+	else if (K == TEXT("preinputbuffer") || K == TEXT("preinputbufferseconds"))
+	{
+		Tuning.PreInputBufferSeconds = FMath::Clamp(FCString::Atof(*Value), 0.f, 0.5f);
+		bOk = true;
+	}
 	else if (K == TEXT("autohitstoponactive"))
 	{
 		Tuning.bAutoHitstopOnActive = FCString::ToBool(*Value) || Value == TEXT("1");
@@ -131,6 +137,7 @@ FString UFeelTuningSubsystem::GetByName(const FString& Key) const
 	if (K == TEXT("enablehitstop")) { return Tuning.bEnableHitstop ? TEXT("1") : TEXT("0"); }
 	if (K == TEXT("hitstopframe") || K == TEXT("hitstopframeoverride")) { return FString::FromInt(Tuning.HitstopFrameOverride); }
 	if (K == TEXT("maxbufferframes")) { return FString::FromInt(Tuning.MaxBufferFrames); }
+	if (K == TEXT("preinputbuffer") || K == TEXT("preinputbufferseconds")) { return FString::SanitizeFloat(Tuning.PreInputBufferSeconds); }
 	if (K == TEXT("autohitstoponactive")) { return Tuning.bAutoHitstopOnActive ? TEXT("1") : TEXT("0"); }
 	if (K == TEXT("showdebugpanel")) { return Tuning.bShowDebugPanel ? TEXT("1") : TEXT("0"); }
 	return FString();
@@ -143,6 +150,7 @@ TArray<TPair<FString, FString>> UFeelTuningSubsystem::ListParameters() const
 	Out.Emplace(TEXT("HitstopFrames"), FString::FromInt(Tuning.HitstopFramesOverride));
 	Out.Emplace(TEXT("EnableHitstop"), Tuning.bEnableHitstop ? TEXT("1") : TEXT("0"));
 	Out.Emplace(TEXT("MaxBufferFrames"), FString::FromInt(Tuning.MaxBufferFrames));
+	Out.Emplace(TEXT("PreInputBufferSeconds"), FString::SanitizeFloat(Tuning.PreInputBufferSeconds));
 	Out.Emplace(TEXT("HitstopFrame"), FString::FromInt(Tuning.HitstopFrameOverride));
 	Out.Emplace(TEXT("AutoHitstopOnActive"), Tuning.bAutoHitstopOnActive ? TEXT("1") : TEXT("0"));
 	return Out;

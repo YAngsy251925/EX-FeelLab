@@ -7,6 +7,15 @@
 > (33) 及更早的条目（约 380 行）未能恢复。下面 (36)(35) 为逐字保留，(34) 只保留了标题与部分正文。
 > 若本机有卷影副本 / OneDrive 历史版本，请优先从那里恢复完整文件。
 
+## 2026-12-10（续）— 3C v2 终极架构落地（CameraModeStack / 策略栈 CMC / 预输入回查 / 7/7 自动化测试）
+
+- **架构升级**：升级 `Docs/EX_3C与动作战斗架构总览_v1.md` 至 v2，系统补齐 5 层 3C 闭环、CameraModeStack、自定义 CMC 策略栈、Tag-Driven 状态总线与 M1–M4 路线图。
+- **蓝图守卫修复（MCP）**：通过 `unreal-mcp` 将转向锁守卫迁入 `SandboxCharacter_CMC::UpdateRotation_PreCMC` 函数入口，在 `IsRotationLocked()==true` 时显式写入 `bUseControllerDesiredRotation=false` 与 `bOrientRotationToMovement=false`，还原 `EventGraph` 直连并编译保存落盘。
+- **CameraModeStack（`Source/EX/Camera/`）**：新增 `EXCameraTypes`、`UEXCameraMode`、`UEXCameraModeStack`、`UEXCameraMode_ThirdPerson`（含防穿墙瞬时缩进+平滑回弹）、`UEXCameraMode_LockOn`（消费 `UFeelFocusComponent` 并保留 `0.05°` 玩家抢权 + `0.25s` 迟滞）、`UEXCameraComponent`。
+- **自定义 CMC（`Source/EX/Character/EXCharacterMovementComponent`）**：新增 `EEXRotationPolicy` / `FEXMovementPolicy` 与优先级策略栈（`PushMovementPolicy` / `PopMovementPolicy`），单一入口驱动 `PhysicsRotation`、`GetMaxSpeed` 与 `ScaleInputAcceleration`。
+- **轻量预输入缓冲 & 纯 Tag 路由**：`FFeelTuning` 新增 `PreInputBufferSeconds`（默认 `0.15s`），`FeelCombatComponent::RedeemFromTracePreInput` 在取消/Combo 窗口开启首帧回查 `FEXInputTrace` 并升级结局保持 G4 守恒；解除 `FeelInputActionIdForTag()` 硬编码静默丢弃。
+- **自动化验证**：新增 `Source/EX/Feel/Core/Tests/EX3CArchitectureTest.cpp` 6 组无假桩测试；UBT 218/218 编译通过，`UnrealEditor-Cmd -NullRHI` 运行 `EX.3C+EX.Feel` **7 / 7 全部通过（`EXIT CODE: 0`）**。
+
 ## 2026-12-10 — Git 建仓 + 3C/输入/GAS 架构审查与缺陷修复 + 面试展示方案升级
 
 - **Git 建仓**：初始化 `EX` 仓库并推送至 Public 仓 `https://github.com/YAngsy251925/EX-FeelLab`（排除 4.1GB 第三方二进制资产与本机 MCP/IDE 配置）。

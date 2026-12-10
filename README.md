@@ -69,16 +69,16 @@ flowchart TD
 - **可审计时间轴与守恒式**：256 槽环形缓冲 `FEXInputTrace`（64 位单调 `Seq`）记录每条按键的墙钟、引擎帧与结局，严格满足守恒式：
   `AttackPressCount = Executed + Rejected + Expired + Pending`，并作为轻量预输入缓冲（窗口开启首帧回查）的底层真相源。
 
-### 2. Camera — 软锁相机控制权移交与瞄准闭环
-- **源码**：[`FeelFocusComponent.h/.cpp`](Source/EX/Feel/Combat/FeelFocusComponent.h) · [`FeelCombatComponent.cpp`](Source/EX/Feel/Core/FeelCombatComponent.cpp)
-- **无抢镜头软锁**：不依赖易漏配的输入映射，直接通过比对 `ControlRotation` 与上次写入值的角度偏移（`> 0.05°`）即时识别玩家介入，立刻交还控制权并维持 `0.25s` 迟滞保护。
-- **视角驱动切目标**：玩家转动视角期间每 `0.15s` 在前向 `40°` 锥内筛选目标，最小夹角优先，两目标夹角差 `≤ 10°` 时取距离更近者。
+### 2. Camera — `CameraModeStack` 权重混合栈与软锁解耦
+- **源码**：[`EXCameraTypes.h`](Source/EX/Camera/EXCameraTypes.h) · [`EXCameraMode.h/.cpp`](Source/EX/Camera/EXCameraMode.h) · [`EXCameraMode_ThirdPerson.h/.cpp`](Source/EX/Camera/EXCameraMode_ThirdPerson.h) · [`EXCameraMode_LockOn.h/.cpp`](Source/EX/Camera/EXCameraMode_LockOn.h) · [`EXCameraComponent.h/.cpp`](Source/EX/Camera/EXCameraComponent.h) · [`FeelFocusComponent.h/.cpp`](Source/EX/Feel/Combat/FeelFocusComponent.h)
+- **Lyra 范式相机模式栈**：所有模式只输出纯数据 `FEXCameraModeView`（Location / Rotation / ControlRotation / FOV），由 `UEXCameraModeStack` 自底向上按曲线权重混合并在栈顶完全不透明时自动裁剪旧模式，由 `UEXCameraComponent` 在 `PostPhysics` 唯一写入 POV。
+- **防穿墙平滑回弹 & 无抢镜头软锁**：`ThirdPerson` 模式采用球形扫描防穿墙（遮挡瞬时缩进、脱遮挡平滑插值回弹）；`LockOn` 模式只读 `UFeelFocusComponent::GetFocusPoint()`，通过 `ControlRotation` 偏移（`> 0.05°`）即时识别玩家主动接管镜头并维持 `0.25s` 迟滞保护。
 - **Camera → Character → Combat 闭环**：`ExecuteMove` 起手定朝向优先消费 `Focus->GetAimDirection()`，未锁定时回退至相机前向 Yaw，连段中途切目标或转视角下一段即时响应。
 
-### 3. Character — 朝向单一权威、动画惯性化与武器状态机
-- **源码**：[`FeelCombatComponent.h/.cpp`](Source/EX/Feel/Core/FeelCombatComponent.h) · [`WeaponEquipComponent.h/.cpp`](Source/EX/WeaponEquipComponent.h) · [`EXSandboxCharacter.h/.cpp`](Source/EX/EXSandboxCharacter.h)
-- **朝向权威回归 CMC + 解耦 RootMotion**：排查并撤回了 C++ 每帧 `TG_PostPhysics` 抢写朝向的反模式，定位地面瞬切根因（蓝图 `RotationRate = -1` 改为 `500°/s`），通过暴露 `UFUNCTION(BlueprintPure) IsRotationLocked()` 让角色蓝图 `UpdateRotation_PreCMC` 做单一守卫，彻底把“攻击期锁转向”与动画是否勾选 `bEnableRootMotion` 解耦。
-- **原子起手门禁**：`ExecuteMove` 严格遵循“先全量只读门禁（查表/武器/气），全部通过后再停旧蒙太奇、切换状态、播新蒙太奇并扣费”，杜绝连段门禁被拒时腰斩当前招式。
+### 3. Character — 策略栈自定义 CMC、朝向单一权威与武器状态机
+- **源码**：[`EXCharacterMovementComponent.h/.cpp`](Source/EX/Character/EXCharacterMovementComponent.h) · [`FeelCombatComponent.h/.cpp`](Source/EX/Feel/Core/FeelCombatComponent.h) · [`WeaponEquipComponent.h/.cpp`](Source/EX/WeaponEquipComponent.h) · [`EXSandboxCharacter.h/.cpp`](Source/EX/EXSandboxCharacter.h)
+- **策略栈驱动自定义 CMC（单一写入者）**：`UEXCharacterMovementComponent` 提供带优先级的 `PushMovementPolicy` / `PopMovementPolicy`（`OrientToMovement` / `ControllerDesired` / `Locked` + 转向角速度 + 移速倍率 + 水平输入开关），`PhysicsRotation()` 在 `Locked` 策略下直接早退，从根源上把“攻击期锁转向”与动画是否勾选 `bEnableRootMotion` 彻底解耦；同时在现有 GASP 蓝图 `SandboxCharacter_CMC::UpdateRotation_PreCMC` 入口保留 `IsRotationLocked()` 单一守卫实现平滑过渡。
+- **原子起手门禁 & 轻量预输入回查**：`ExecuteMove` 严格按“先全量只读门禁，再切状态与扣费”执行；Combo/取消窗口开启首帧自动回查 `FEXInputTrace` 过去 `PreInputBufferSeconds`（默认 `0.15s`）内未消费的合法按下并升级结局，兼得零美术轨道成本与不吃键连段手感。
 - **Motion Matching 衔接与武器状态机**：连段切招显式 `Montage_StopWithBlendOut` 后播放，收招统一 `EMontageBlendMode::Inertialization` 融入 GASP PoseSearch；`UWeaponEquipComponent` 用显式四态 + AnimNotify 挂点切换 + ABP `MovementState` 判移动（防顶墙误判）。
 
 ### 4. Combat & GAS — 唯一真值资源层与薄壳 GA 联机演进
@@ -88,7 +88,26 @@ flowchart TD
 
 ---
 
-## 量化手感验证体系
+## 量化手感与自动化验证体系
+
+### 无头 `-NullRHI` 自动化单元测试（7 / 7 全绿通过）
+源码：[`EX3CArchitectureTest.cpp`](Source/EX/Feel/Core/Tests/EX3CArchitectureTest.cpp) · [`FeelMetricsTest.cpp`](Source/EX/Feel/Core/Tests/FeelMetricsTest.cpp)
+
+```powershell
+UnrealEditor-Cmd.exe EX.uproject -NullRHI -NoSound -Unattended -ExecCmds="Automation RunTests EX.3C+EX.Feel; Quit"
+```
+
+| 测试用例 | 验证目标 | 状态 |
+|---|---|---|
+| `EX.3C.Camera.ModeStackBlending` | `UEXCameraModeStack` 权重混合与栈顶收敛后自动裁剪下层模式 | **PASS** |
+| `EX.3C.Input.BlockMoveRefCount` | `BlockAll` / `BlockMove` 并发引用计数与句柄防重放 | **PASS** |
+| `EX.3C.Input.PopInputModeReplay` | `PopInputMode` 重复释放不误扣同标签其他持有者 | **PASS** |
+| `EX.3C.Input.TracePreInputQuery` | 256 槽环形覆盖、`WasPressedWithin` 预输入窗、结局升级与 `IsHeld` | **PASS** |
+| `EX.3C.Movement.PolicyPriorityStack` | `UEXCharacterMovementComponent` 策略优先级栈、`Locked` 关双开关与弹出还原 | **PASS** |
+| `EX.3C.Qi.ClampAndFloorBoundary` | 隔离 `UWorld` + 真实 `AEXPlayerState` + `UGE_QiChange` 扣/回/钳制/降上限/100Hz | **PASS** |
+| `EX.Feel.Metrics` | 延迟/帧差/分位数计算基准 | **PASS** |
+
+### 运行时手感量化门禁
 
 | 指标 | 定义 | 目标 / 门禁 |
 |---|---|---|

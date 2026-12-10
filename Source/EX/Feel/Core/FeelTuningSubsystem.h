@@ -47,6 +47,13 @@ struct FFeelTuning
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feel|Input", meta = (ClampMin = "0", ClampMax = "60"))
 	int32 MaxBufferFrames = 20;
 
+	/**
+	 * 轻量预输入回查窗（秒）：Combo / 取消窗口开启首帧回查 FEXInputTrace 最近按下。
+	 * 默认 0.15s（约 4.5 逻辑帧 @30Hz），0 = 严格帧内判定（可用于手感 A/B 对比）。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feel|Input", meta = (ClampMin = "0.0", ClampMax = "0.5"))
+	float PreInputBufferSeconds = 0.15f;
+
 	/** 调试面板是否显示 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feel|Debug")
 	bool bShowDebugPanel = false;

@@ -436,19 +436,25 @@ void UFeelCombatComponent::OnInputEvent(const FEXInputEvent& Event)
 {
 	if (Event.Phase != ETriggerEvent::Started)
 	{
-		return;   // P2 只消费按下边沿；蓄力用的 Completed 留到 P5
+		return;   // 当前仅消费按下边沿；按住释放（蓄力/格挡）在阶段 G 接入
 	}
 
 	// 组件属性决定处理集合（D3）：填了 LockOn/格挡等标签后，只需在映射里加 IA
-	if (HandledInputTags.Num() > 0 && !HandledInputTags.Contains(Event.InputTag))
+	const bool bHandledByConfig = HandledInputTags.Num() > 0 && HandledInputTags.Contains(Event.InputTag);
+	if (HandledInputTags.Num() > 0 && !bHandledByConfig)
 	{
 		return;
 	}
 
-	const FName ActionId = FeelInputActionIdForTag(Event.InputTag);
+	// 纯 Tag 驱动：已知核心标签映射兼容旧 ActionId，其余已配置在 HandledInputTags 的标签直接用 TagName 透传，不再静默丢弃
+	FName ActionId = FeelInputActionIdForTag(Event.InputTag);
 	if (ActionId.IsNone())
 	{
-		return;   // 移动、视角、调试键不归战斗层管
+		if (!bHandledByConfig || !Event.InputTag.IsValid())
+		{
+			return;   // 移动、视角、调试键不归战斗层管
+		}
+		ActionId = Event.InputTag.GetTagName();
 	}
 
 	FFeelInputIntent Intent;
@@ -1981,6 +1987,117 @@ void UFeelCombatComponent::Redeem(const FCombatWindowState& State)
 	ReportOutcome(Chosen, EEXInputOutcome::Executed);
 }
 
+bool UFeelCombatComponent::RedeemFromTracePreInput(const FCombatWindowState& State)
+{
+	if (!State.bCanCancel && !State.bComboInputOpen)
+	{
+		return false;
+	}
+
+	float PreInputWindowSeconds = 0.15f;
+	if (const UFeelTuningSubsystem* TuningSystem = UFeelTuningSubsystem::Get(this))
+	{
+		PreInputWindowSeconds = TuningSystem->GetTuning().PreInputBufferSeconds;
+	}
+	if (PreInputWindowSeconds <= 0.f)
+	{
+		return false;
+	}
+
+	const UEXInputSubsystem* InputSub = ResolveInputSubsystem();
+	if (!InputSub)
+	{
+		return false;
+	}
+
+	const double WallNow = FPlatformTime::Seconds();
+	bool bFoundCandidate = false;
+	FFeelInputIntent BestIntent;
+	FGameplayTag BestTag;
+	int32 BestPriority = MIN_int32;
+	uint64 BestSeq = 0;
+
+	InputSub->GetTrace().ForEachRecent(16, [&](const FEXInputRecord& Rec)
+	{
+		if (Rec.Phase != ETriggerEvent::Started || Rec.Seq <= MoveStartInputSeq)
+		{
+			return;
+		}
+		if (Rec.Outcome != EEXInputOutcome::Rejected)
+		{
+			return;   // 只回查因窗口未开而被拒绝的按下；已执行/已屏蔽/已缓冲的不碰
+		}
+		if ((WallNow - Rec.WallTime) > static_cast<double>(PreInputWindowSeconds))
+		{
+			return;
+		}
+		if (!Rec.InputTag.IsValid() || Rec.InputTag == TAG_EX_INPUT_DODGE || Rec.InputTag == TAG_EX_INPUT_LOCKON)
+		{
+			return;
+		}
+		if (HandledInputTags.Num() > 0 && !HandledInputTags.Contains(Rec.InputTag))
+		{
+			return;
+		}
+
+		FFeelInputIntent Candidate;
+		Candidate.ActionTag = Rec.InputTag;
+		Candidate.ActionId = FeelInputActionIdForTag(Rec.InputTag);
+		if (Candidate.ActionId.IsNone())
+		{
+			Candidate.ActionId = Rec.InputTag.GetTagName();
+		}
+		Candidate.Phase = EFeelInputPhase::Pressed;
+		Candidate.Frame = static_cast<int32>(Rec.Frame);
+		Candidate.WallSeconds = Rec.WallTime;
+		Candidate.HeldSeconds = Rec.HeldSeconds;
+		Candidate.Seq = Rec.Seq;
+
+		FGameplayTag CandidateTag;
+		if (!ResolveCancelTarget(State, Candidate, CandidateTag))
+		{
+			return;
+		}
+
+		const FCombatMoveRow* CandidateRow = UGameHelperStatics::GetCombatMove(this, CandidateTag);
+		const int32 Priority = CandidateRow ? CandidateRow->Priority : 0;
+
+		if (!bFoundCandidate || Priority > BestPriority || (Priority == BestPriority && Rec.Seq > BestSeq))
+		{
+			bFoundCandidate = true;
+			BestIntent = Candidate;
+			BestTag = CandidateTag;
+			BestPriority = Priority;
+			BestSeq = Rec.Seq;
+		}
+	});
+
+	if (!bFoundCandidate)
+	{
+		return false;
+	}
+
+	const int32 RedeemFrameBefore = CurrentFrame;
+	FString RejectReason;
+	if (!ExecuteMove(BestTag, BestIntent, &RejectReason))
+	{
+		return false;
+	}
+
+	// 该按下到达时曾记过一次 Rejected / Discarded，此处升级为 Executed，保持 G4 守恒式严格成立
+	if (RejectedIntentCount > 0) { --RejectedIntentCount; }
+	if (DiscardedCount > 0) { --DiscardedCount; }
+	++FulfilledCount;
+	++CancelCount;
+	ReportOutcome(BestIntent, EEXInputOutcome::Executed);
+
+	const double LeadMs = FMath::Max(0.0, (WallNow - BestIntent.WallSeconds) * 1000.0);
+	UE_LOG(LogFeel, Display,
+		TEXT("[FeelCombat] 时间轴预输入回查兑现：第 %d 帧 → %s（提前 %.0f ms，Seq=#%llu，优先级 %d）"),
+		RedeemFrameBefore, *BestTag.ToString(), LeadMs, BestIntent.Seq, BestPriority);
+	return true;
+}
+
 void UFeelCombatComponent::UpdateStateFromWindows(const FCombatWindowState& WindowState)
 {
 	if (IsInHitstop())
@@ -2104,6 +2221,11 @@ bool UFeelCombatComponent::ExecuteMove(const FGameplayTag& MoveTag, const FFeelI
 	bMoveActive = true;
 	CurrentFrame = 0;
 	FrameAccumulator = 0.0;
+	{
+		const UEXInputSubsystem* InputSub = ResolveInputSubsystem();
+		const uint64 TraceWatermark = InputSub ? InputSub->GetTrace().GetSeqWatermark() : 0;
+		MoveStartInputSeq = FMath::Max(Intent.Seq, TraceWatermark);
+	}
 
 
 	// 朝向契约（3C 闭环）：
@@ -2517,6 +2639,10 @@ void UFeelCombatComponent::AdvanceMove(float DeltaTime)
 			State.CancelWindowIndex != LastWindowState.CancelWindowIndex ||
 			State.bComboInputOpen != LastWindowState.bComboInputOpen;
 
+		const bool bWindowWasOpen = LastWindowState.bCanCancel || LastWindowState.bComboInputOpen;
+		const bool bWindowNowOpen = State.bCanCancel || State.bComboInputOpen;
+		const bool bWindowJustOpened = !bWindowWasOpen && bWindowNowOpen;
+
 		if (bChanged)
 		{
 			LogWindowTransition(State, CurrentFrame);
@@ -2549,10 +2675,14 @@ void UFeelCombatComponent::AdvanceMove(float DeltaTime)
 			}
 		}
 
-		// 兑现点：取消窗口或 Combo 段一打开就选优兑现（方案 §4.6.3）
-		if (PendingEdges.Num() > 0 && (State.bCanCancel || State.bComboInputOpen))
+		// 兑现点：优先兑现顿帧攒下的 PendingEdges；若为空且窗口刚刚开启，回查 FEXInputTrace 轻量预输入
+		if (PendingEdges.Num() > 0 && bWindowNowOpen)
 		{
 			Redeem(State);
+		}
+		else if (bWindowJustOpened)
+		{
+			RedeemFromTracePreInput(State);
 		}
 
 		// 验收脚本：在指定逻辑帧注入按下（正常游戏不会排队任何脚本）

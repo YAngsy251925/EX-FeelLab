@@ -90,11 +90,25 @@ void UFeelAttributeSet::PreAttributeChange(const FGameplayAttribute& Attribute, 
 	// 降低上限时同步压回当前值，防止出现 Current > Max 的非法态
 	if (Attribute == GetMaxHealthAttribute() && GetHealth() > NewValue)
 	{
-		SetHealth(NewValue);
+		if (GetOwningAbilitySystemComponent())
+		{
+			SetHealth(NewValue);
+		}
+		else
+		{
+			InitHealth(NewValue);
+		}
 	}
 	else if (Attribute == GetMaxQiAttribute() && GetQi() > NewValue)
 	{
-		SetQi(NewValue);
+		if (GetOwningAbilitySystemComponent())
+		{
+			SetQi(NewValue);
+		}
+		else
+		{
+			InitQi(NewValue);
+		}
 	}
 }
 

@@ -315,6 +315,8 @@ private:
 	bool ExecuteMove(const FGameplayTag& MoveTag, const FFeelInputIntent& Intent, FString* OutRejectReason = nullptr);
 	void BufferEdge(const FFeelInputIntent& Intent, const TCHAR* Source);
 	void Redeem(const FCombatWindowState& State);
+	/** 窗口开启首帧回查 FEXInputTrace 过去 PreInputBufferSeconds 内未消费的合法按下（v3.1 轻量预输入缓冲） */
+	bool RedeemFromTracePreInput(const FCombatWindowState& State);
 	bool RedeemAtMoveEnd();
 	void PurgeExpiredEdges();
 	bool IsBufferable(const FFeelInputIntent& Intent, FGameplayTag& OutEntryTag) const;
@@ -431,6 +433,9 @@ private:
 
 	/** 玩家输入触发的出招次数（守恒式用） */
 	int32 ExecutedCount = 0;
+
+	/** 本段招式起手时的输入时间轴水位（防止预输入回查重复消费触发本招的那一次按下） */
+	uint64 MoveStartInputSeq = 0;
 
 	/** 验收脚本排队的一次按下 */
 	struct FFeelScriptedPress
