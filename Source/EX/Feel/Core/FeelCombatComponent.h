@@ -30,6 +30,8 @@
 class UAnimMontage;
 class UEXPawnInputComponent;
 class UEXInputSubsystem;
+class UFeelHitboxComponent;
+struct FFeelHitReport;
 struct FEXInputEvent;
 enum class EEXInputOutcome : uint8;
 
@@ -435,8 +437,13 @@ private:
 	void UpdateStateFromWindows(const FCombatWindowState& WindowState);
 	void LogWindowTransition(const FCombatWindowState& NewState, int32 Frame);
 
-	/** 判定帧命中检测：扫前方球形，命中可受击目标就结算 */
-	void ResolveHit();
+	/** 判定窗委托至 UFeelHitboxComponent（三层扫掠 + 多目标去重 + Debug 线框） */
+	void BeginActiveHitWindow();
+	void SampleActiveHitWindow();
+	void EndActiveHitWindow();
+	void HandleHitboxConfirmed(const FFeelHitReport& Report);
+	UFeelHitboxComponent* ResolveHitbox() const;
+	FDelegateHandle HitboxConfirmedHandle;
 
 	// ---- 本地顿帧（只冻结本角色，不碰全局 TimeDilation）----
 	/** Frames 是 60Hz 参照的整数帧（真值）；换算见 Feel::Hitstop */
@@ -536,8 +543,8 @@ private:
 	/** 本次招式是否已经触发过顿帧 */
 	bool bHitstopFired = false;
 
-	/** 本次招式的命中是否已结算（每招只判一次，避免 Active 多帧重复命中） */
-	bool bHitResolved = false;
+	/** 本次招式的判定窗是否正在由 UFeelHitboxComponent 持续扫掠 */
+	bool bHitWindowOpen = false;
 
 	// ---- 统计（供 Slate 面板显示）----
 	int32 BufferedCount = 0;

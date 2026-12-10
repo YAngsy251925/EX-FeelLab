@@ -13,6 +13,7 @@
 #include "Feel/Combat/FeelFocusComponent.h"
 #include "Feel/Combat/FeelAttributeSet.h"
 #include "Feel/Combat/FeelDamageableComponent.h"
+#include "Feel/Combat/FeelHitboxComponent.h"
 #include "Feel/Combat/FeelTrainingDummy.h"
 #include "AbilitySystemComponent.h"
 #include "EXPlayerState.h"
@@ -39,6 +40,9 @@ AEXSandboxCharacter::AEXSandboxCharacter(const FObjectInitializer& ObjectInitial
 	Focus = CreateDefaultSubobject<UFeelFocusComponent>(TEXT("Focus"));
 
 	Damageable = CreateDefaultSubobject<UFeelDamageableComponent>(TEXT("Damageable"));
+	Damageable->Team = EFeelCombatTeam::Player;
+
+	Hitbox = CreateDefaultSubobject<UFeelHitboxComponent>(TEXT("FeelHitbox"));
 
 	// 3C CameraModeStack 组件：默认 bAutoActivate=false，保持 GASP 蓝图相机为默认视角；
 	// 运行时可通过 EX.Camera.UseModeStack 1 或 SetUseEXCameraModeStack(true) 一键热切换对比。

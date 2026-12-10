@@ -18,7 +18,9 @@
 #include "EXSandboxCharacter.h"
 #include "Feel/Combat/FeelAttributeSet.h"
 #include "Feel/Combat/FeelDamageableComponent.h"
+#include "Feel/Combat/FeelEnemyCharacter.h"
 #include "Feel/Combat/FeelGameplayTags.h"
+#include "Feel/Combat/FeelHitboxComponent.h"
 #include "Feel/Combat/FeelQiComponent.h"
 #include "Feel/Combat/FeelQiEffects.h"
 #include "Feel/Combat/FeelTrainingDummy.h"
@@ -645,6 +647,279 @@ bool FEX3CGASQiBoundaryAndGainTest::RunTest(const FString& Parameters)
 	// 命中回气（模拟服务端确认命中后的 QiGainOnHit = 10）
 	TestTrue(TEXT("Gain(10) 应成功回气"), QiComp->Gain(10.f, Char));
 	TestTrue(TEXT("回气后 Qi 应为 30"), FMath::IsNearlyEqual(QiComp->GetQi(), 30.f, 0.01f));
+
+	return true;
+}
+
+// ============================================================================
+// 11. Hitbox: 多目标横斩扫掠 + 单招防重复命中 + 阵营友伤过滤 + 无敌帧（IFrame）拦截
+// ============================================================================
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEX3CHitboxSweepDedupTest, "EX.3C.Hitbox.SweepDedupTeamAndIFrame",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEX3CHitboxSweepDedupTest::RunTest(const FString& Parameters)
+{
+	FEXScopedTestWorld Scoped;
+	UWorld* TestWorld = Scoped.World;
+	TestNotNull(TEXT("应成功创建测试 UWorld"), TestWorld);
+	if (!TestWorld)
+	{
+		return false;
+	}
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	AEXPlayerState* PS = TestWorld->SpawnActor<AEXPlayerState>(FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
+	AEXSandboxCharacter* Player = TestWorld->SpawnActor<AEXSandboxCharacter>(FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
+	AEXSandboxCharacter* Ally = TestWorld->SpawnActor<AEXSandboxCharacter>(FVector(100.f, -95.f, 0.f), FRotator::ZeroRotator, SpawnParams);
+	AFeelEnemyCharacter* Enemy1 = TestWorld->SpawnActor<AFeelEnemyCharacter>(FVector(110.f, 0.f, 0.f), FRotator(0.f, 180.f, 0.f), SpawnParams);
+	AFeelEnemyCharacter* Enemy2 = TestWorld->SpawnActor<AFeelEnemyCharacter>(FVector(120.f, 95.f, 0.f), FRotator(0.f, 180.f, 0.f), SpawnParams);
+	if (!PS || !Player || !Ally || !Enemy1 || !Enemy2)
+	{
+		return false;
+	}
+
+	Player->SetPlayerState(PS);
+	PS->RefreshAbilityActorInfo(Player);
+	Enemy1->bAutoAttack = false;
+	Enemy2->bAutoAttack = false;
+	Enemy1->DispatchBeginPlay();
+	Enemy2->DispatchBeginPlay();
+
+	// 开启一次横斩判定窗（MaxTargets=0 允许命中多个敌方目标，默认 MaxHitsPerTarget=1）
+	FFeelHitboxSweepSpec Spec;
+	Spec.Damage = 15.f;
+	Spec.GuardQiDamage = 25.f;
+	Spec.QiGainOnHit = 10.f;
+	Spec.VictimHitstopFrames = 0;
+	Spec.MaxTargets = 0;
+	Spec.MaxHitsPerTarget = 1;
+	Spec.AttackerTeam = EFeelCombatTeam::Player;
+	Spec.FallbackLocalOffset = FVector(40.f, 0.f, 0.f);
+	Spec.FallbackForwardLength = 150.f;
+	Spec.FallbackRadius = 115.f;
+
+	UFeelHitboxComponent* Hitbox = Player->GetHitbox();
+	TestNotNull(TEXT("Player 应挂载 UFeelHitboxComponent"), Hitbox);
+	Hitbox->BeginHitWindow(Spec);
+
+	// 1) 首帧扫掠：应同时命中 Enemy1 与 Enemy2，且不伤及同阵营 Ally
+	const int32 FirstFrameHits = Hitbox->SampleHitWindow(0);
+	TestEqual(TEXT("首帧横斩应命中 2 名敌兵"), FirstFrameHits, 2);
+	TestTrue(TEXT("Enemy1 应扣 15 血（100 -> 85）"), FMath::IsNearlyEqual(Enemy1->GetDamageable()->GetHealth(), 85.f, 0.1f));
+	TestTrue(TEXT("Enemy2 应扣 15 血（100 -> 85）"), FMath::IsNearlyEqual(Enemy2->GetDamageable()->GetHealth(), 85.f, 0.1f));
+	TestTrue(TEXT("同阵营友军 Ally 不得受伤害（保持 100）"), FMath::IsNearlyEqual(Ally->GetDamageable()->GetHealth(), 100.f, 0.1f));
+
+	// 2) 同招第 2 帧继续扫掠：单招去重表必须阻止重复伤害
+	const int32 SecondFrameHits = Hitbox->SampleHitWindow(1);
+	TestEqual(TEXT("同招第 2 帧去重后新命中数应为 0"), SecondFrameHits, 0);
+	TestTrue(TEXT("Enemy1 血量保持 85，未被重复结算"), FMath::IsNearlyEqual(Enemy1->GetDamageable()->GetHealth(), 85.f, 0.1f));
+	Hitbox->EndHitWindow();
+
+	// 3) 多段斩计数去重测试（MaxHitsPerTarget=2 + MinRehitInterval=0.10s，帧率无关）
+	Spec.MaxHitsPerTarget = 2;
+	Spec.MinRehitInterval = 0.10f;
+	Spec.Damage = 10.f;
+	Hitbox->BeginHitWindow(Spec);
+	TestEqual(TEXT("多段斩第 1 段命中 2 敌"), Hitbox->SampleHitWindow(0), 2);
+	TestEqual(TEXT("同瞬间未满 MinRehitInterval 不得再次命中"), Hitbox->SampleHitWindow(1), 0);
+	Scoped.StepTime(0.12f, 0.04f);
+	TestEqual(TEXT("超过 0.10s 间隔后应触发第 2 段命中"), Hitbox->SampleHitWindow(2), 2);
+	Scoped.StepTime(0.12f, 0.04f);
+	TestEqual(TEXT("达到 MaxHitsPerTarget=2 上限后不得再触发第 3 段"), Hitbox->SampleHitWindow(3), 0);
+	Hitbox->EndHitWindow();
+	TestTrue(TEXT("Enemy1 经过 2 段 × 10 伤后血量应为 65"), FMath::IsNearlyEqual(Enemy1->GetDamageable()->GetHealth(), 65.f, 0.1f));
+
+	// 4) 无敌帧（State.Combat.IFrame）测试：给 Enemy1 挂无敌标签后重开判定窗
+	Spec.MaxHitsPerTarget = 1;
+	Spec.Damage = 15.f;
+	Enemy1->GetAbilitySystemComponent()->AddLooseGameplayTag(TAG_FEEL_STATE_COMBAT_IFRAME);
+	Hitbox->BeginHitWindow(Spec);
+	const int32 IFrameRunHits = Hitbox->SampleHitWindow(0);
+	Hitbox->EndHitWindow();
+	TestEqual(TEXT("Enemy1 无敌时仅 Enemy2 应被命中（共 1 名）"), IFrameRunHits, 1);
+	TestTrue(TEXT("无敌帧中的 Enemy1 血量保持 65"), FMath::IsNearlyEqual(Enemy1->GetDamageable()->GetHealth(), 65.f, 0.1f));
+	TestTrue(TEXT("非无敌 Enemy2 血量降至 50"), FMath::IsNearlyEqual(Enemy2->GetDamageable()->GetHealth(), 50.f, 0.1f));
+
+	return true;
+}
+
+// ============================================================================
+// 11b. Hurtbox: 身体部位倍率表（BoneName/ComponentName）+ 四向受击方向 + 三段式伤害管道
+// ============================================================================
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEX3CHurtboxBodyPartsPipelineTest, "EX.3C.Hurtbox.BodyPartsAndThreeStagePipeline",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEX3CHurtboxBodyPartsPipelineTest::RunTest(const FString& Parameters)
+{
+	FEXScopedTestWorld Scoped;
+	UWorld* TestWorld = Scoped.World;
+	TestNotNull(TEXT("应成功创建测试 UWorld"), TestWorld);
+	if (!TestWorld)
+	{
+		return false;
+	}
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	AFeelEnemyCharacter* Target = TestWorld->SpawnActor<AFeelEnemyCharacter>(FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
+	if (!Target)
+	{
+		return false;
+	}
+	Target->bAutoAttack = false;
+	Target->DispatchBeginPlay();
+
+	UFeelDamageableComponent* Dmg = Target->GetDamageable();
+	TestNotNull(TEXT("Target 应持有 UFeelDamageableComponent"), Dmg);
+
+	// 1) 配置身体部位受击盒映射表：头部弱点 1.5x（按 BoneName），护盾组件 0.5x（按 ComponentName）
+	FFeelHurtboxPart HeadPart;
+	HeadPart.BoneName = TEXT("head");
+	HeadPart.DamageMultiplier = 1.5f;
+	HeadPart.GuardQiMultiplier = 1.25f;
+	Dmg->HurtboxParts.Add(HeadPart);
+
+	FFeelHurtboxPart ArmorPart;
+	ArmorPart.ComponentName = TEXT("ArmorPlate");
+	ArmorPart.DamageMultiplier = 0.5f;
+	Dmg->HurtboxParts.Add(ArmorPart);
+
+	// 验证四向受击方向计算（Target 朝向 +X，右侧为 +Y）
+	TestEqual(TEXT("前方受击应判 Front"), Dmg->ComputeHitDirection(FVector(100.f, 0.f, 0.f), true, nullptr), EFeelHitDirection::Front);
+	TestEqual(TEXT("后方受击应判 Back"),  Dmg->ComputeHitDirection(FVector(-100.f, 0.f, 0.f), true, nullptr), EFeelHitDirection::Back);
+	TestEqual(TEXT("右侧受击应判 Right"), Dmg->ComputeHitDirection(FVector(0.f, 100.f, 0.f), true, nullptr), EFeelHitDirection::Right);
+	TestEqual(TEXT("左侧受击应判 Left"),  Dmg->ComputeHitDirection(FVector(0.f, -100.f, 0.f), true, nullptr), EFeelHitDirection::Left);
+
+	// 2) Stage 1 (Precalculation 增伤 +20%) + 头部 1.5x：20 * 1.5 * 1.2 = 36 真实扣血（100 -> 64）
+	bool bTakenFired = false;
+	float TakenDmg = 0.f;
+	EFeelHitDirection TakenDir = EFeelHitDirection::Front;
+
+	const FDelegateHandle PreCalcHandle = Dmg->OnPreCalculateDamage.AddLambda([](FFeelDamageContext& Ctx)
+	{
+		Ctx.CalculatedDamage *= 1.2f;
+	});
+	const FDelegateHandle TakenHandle = Dmg->OnDamageTaken.AddLambda([&](const FFeelDamageContext& Ctx)
+	{
+		bTakenFired = true;
+		TakenDmg = Ctx.CalculatedDamage;
+		TakenDir = Ctx.HitDirection;
+	});
+
+	FFeelDamageContext HeadCtx;
+	HeadCtx.BaseDamage = 20.f;
+	HeadCtx.HitBoneName = TEXT("head");
+	HeadCtx.ImpactPoint = FVector(-80.f, 0.f, 0.f);
+	HeadCtx.bHasImpactPoint = true;
+
+	const EFeelHitOutcome HeadOutcome = Dmg->ApplyDamageContext(HeadCtx);
+	TestEqual(TEXT("头部命中应返回 Hit"), HeadOutcome, EFeelHitOutcome::Hit);
+	TestTrue(TEXT("20 * 1.5(头部) * 1.2(Stage1增益) = 36，血量应降至 64"),
+		FMath::IsNearlyEqual(Dmg->GetHealth(), 64.f, 0.1f));
+	TestTrue(TEXT("Stage3 OnDamageTaken 应广播准确伤害与背后受击方向"),
+		bTakenFired && FMath::IsNearlyEqual(TakenDmg, 36.f, 0.1f) && TakenDir == EFeelHitDirection::Back);
+
+	Dmg->OnPreCalculateDamage.Remove(PreCalcHandle);
+
+	// 3) 护盾组件 0.5x：20 * 0.5 = 10（64 -> 54）
+	FFeelDamageContext ArmorCtx;
+	ArmorCtx.BaseDamage = 20.f;
+	ArmorCtx.HitComponentName = TEXT("ArmorPlate");
+	Dmg->ApplyDamageContext(ArmorCtx);
+	TestTrue(TEXT("护盾组件 0.5x 后血量应降至 54"), FMath::IsNearlyEqual(Dmg->GetHealth(), 54.f, 0.1f));
+
+	// 4) Stage 2 (Pretake 护盾拦截 bNegated=true)：0 伤害，血量保持 54
+	const FDelegateHandle PreTakeHandle = Dmg->OnPreTakeDamage.AddLambda([](FFeelDamageContext& Ctx)
+	{
+		Ctx.bNegated = true;
+	});
+	FFeelDamageContext NegatedCtx;
+	NegatedCtx.BaseDamage = 50.f;
+	const EFeelHitOutcome NegatedOutcome = Dmg->ApplyDamageContext(NegatedCtx);
+	TestEqual(TEXT("Stage2 拦截应返回 Ignored"), NegatedOutcome, EFeelHitOutcome::Ignored);
+	TestTrue(TEXT("被拦截后血量应保持 54"), FMath::IsNearlyEqual(Dmg->GetHealth(), 54.f, 0.1f));
+
+	Dmg->OnPreTakeDamage.Remove(PreTakeHandle);
+	Dmg->OnDamageTaken.Remove(TakenHandle);
+	return true;
+}
+
+// ============================================================================
+// 12. Combatant End-to-End: 敌兵真实刀刃伤害盒扫掠 vs 玩家 120ms 精防弹反 & 格挡破防
+// ============================================================================
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEX3CEnemyRealHitboxVsPlayerTest, "EX.3C.Combatant.EnemyRealHitboxVsPlayerParryAndBlock",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEX3CEnemyRealHitboxVsPlayerTest::RunTest(const FString& Parameters)
+{
+	FEXScopedTestWorld Scoped;
+	UWorld* TestWorld = Scoped.World;
+	TestNotNull(TEXT("应成功创建测试 UWorld"), TestWorld);
+	if (!TestWorld)
+	{
+		return false;
+	}
+
+	AEXPlayerState* PS = TestWorld->SpawnActor<AEXPlayerState>();
+	AEXSandboxCharacter* Player = TestWorld->SpawnActor<AEXSandboxCharacter>(FVector(150.f, 0.f, 0.f), FRotator(0.f, 180.f, 0.f));
+	AFeelEnemyCharacter* Enemy = TestWorld->SpawnActor<AFeelEnemyCharacter>(FVector::ZeroVector, FRotator::ZeroRotator);
+	if (!PS || !Player || !Enemy)
+	{
+		return false;
+	}
+
+	Player->SetPlayerState(PS);
+	PS->RefreshAbilityActorInfo(Player);
+	Enemy->ExplicitTarget = Player;
+	Enemy->bAutoAttack = false;
+	Enemy->bChaseTarget = false;
+	Enemy->WindupDuration = 0.20f;
+	Enemy->ActiveDuration = 0.20f;
+	Enemy->RecoveryDuration = 0.20f;
+	Enemy->AttackDamage = 20.f;
+	Enemy->AttackGuardQiDamage = 30.f;
+	Enemy->DispatchBeginPlay();
+
+	// 验证敌兵复用了与玩家一致的 3C + GAS + Hitbox 核心基础设施
+	TestNotNull(TEXT("Enemy 默认 CMC 应为 UEXCharacterMovementComponent"), Enemy->GetEXCharacterMovement());
+	TestNotNull(TEXT("Enemy 应挂载 UFeelHitboxComponent"), Enemy->GetHitbox());
+	TestEqual(TEXT("Enemy 初始 Qi 应为 100"), Enemy->GetQi()->GetQi(), 100.f);
+
+	// ---- 场景 A：敌兵真实刀刃挥击 vs 玩家 120ms 精防 ----
+	TestTrue(TEXT("Enemy 应成功发起攻击循环"), Enemy->TriggerAttackCycle());
+	TestEqual(TEXT("起手应处于 Windup 前摇预警态"), Enemy->GetEnemyCombatState(), EFeelEnemyCombatState::Windup);
+
+	// 推进前摇至 Active 判定帧边缘
+	Scoped.StepTime(0.21f, 0.03f);
+	TestEqual(TEXT("前摇结束应进入 Active 判定态"), Enemy->GetEnemyCombatState(), EFeelEnemyCombatState::Active);
+
+	// 玩家开启 120ms 精防窗口并推进判定帧，让敌兵真实挥动刀刃物理扫中玩家胶囊体
+	TestTrue(TEXT("玩家开启 120ms 精防窗口"), Player->GetFeelCombat()->TryParry());
+	Scoped.StepTime(0.11f, 0.02f);
+
+	TestEqual(TEXT("精防弹反后玩家 Health 保持 100"), Player->GetDamageable()->GetHealth(), 100.f);
+	TestEqual(TEXT("精防弹反后玩家 Qi 保持 100"), Player->GetQi()->GetQi(), 100.f);
+	TestTrue(TEXT("敌兵 Qi 应被玩家精防削至 70（100 - 30）"), FMath::IsNearlyEqual(Enemy->GetQi()->GetQi(), 70.f, 0.1f));
+	TestEqual(TEXT("敌兵被精防弹反后应立刻进入 Staggered 硬直态"), Enemy->GetEnemyCombatState(), EFeelEnemyCombatState::Staggered);
+	TestFalse(TEXT("进入硬直后敌兵伤害盒必须立即关闭"), Enemy->GetHitbox()->IsHitWindowActive());
+
+	// ---- 场景 B：敌兵真实刀刃挥击 vs 玩家残气格挡 → 同帧气空破防 + 伤害结算 ----
+	Scoped.StepTime(0.15f, 0.03f); // 等待精防窗口过期
+	Enemy->ResetCombatant();
+	Player->GetAbilitySystemComponent()->SetNumericAttributeBase(UFeelAttributeSet::GetQiAttribute(), 20.f);
+	TestTrue(TEXT("玩家举盾格挡"), Player->GetFeelCombat()->StartBlock());
+
+	TestTrue(TEXT("Enemy 发起第二次真实挥击"), Enemy->TriggerAttackCycle());
+	Scoped.StepTime(0.42f, 0.02f); // 完整走完 Windup(0.20) + Active(0.20)
+
+	TestTrue(TEXT("玩家残气格挡应气空（Qi=0）"), FMath::IsNearlyEqual(Player->GetQi()->GetQi(), 0.f, 0.1f));
+	TestTrue(TEXT("玩家应进入破防硬直态（State.Combat.GuardBroken）"), Player->GetFeelCombat()->IsGuardBroken());
+	TestFalse(TEXT("破防应自动解除格挡态"), Player->GetFeelCombat()->IsBlocking());
+	TestTrue(TEXT("同帧破防后应真实结算伤害（Health 从 100 降至 80）"),
+		FMath::IsNearlyEqual(Player->GetDamageable()->GetHealth(), 80.f, 0.1f));
 
 	return true;
 }

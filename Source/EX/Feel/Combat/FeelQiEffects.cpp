@@ -6,6 +6,7 @@
 #include "Feel/Combat/FeelGameplayTags.h"
 
 const FName UGE_QiChange::QiSetByCallerKey(TEXT("Data.Qi"));
+const FName UGE_HealthChange::DamageSetByCallerKey(TEXT("Data.Damage"));
 const FName UGE_ParryWindow::DurationSetByCallerKey(TEXT("Data.Duration"));
 const FName UGE_GuardBreak::DurationSetByCallerKey(TEXT("Data.Duration"));
 
@@ -36,6 +37,22 @@ UGE_QiChange::UGE_QiChange()
 
 	FSetByCallerFloat SetByCaller;
 	SetByCaller.DataName = QiSetByCallerKey;
+	Modifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(SetByCaller);
+}
+
+// ============================================================================
+// UGE_HealthChange
+// ============================================================================
+UGE_HealthChange::UGE_HealthChange()
+{
+	DurationPolicy = EGameplayEffectDurationType::Instant;
+
+	FGameplayModifierInfo& Modifier = Modifiers.AddDefaulted_GetRef();
+	Modifier.Attribute = UFeelAttributeSet::GetHealthAttribute();
+	Modifier.ModifierOp = EGameplayModOp::Additive;
+
+	FSetByCallerFloat SetByCaller;
+	SetByCaller.DataName = DamageSetByCallerKey;
 	Modifier.ModifierMagnitude = FGameplayEffectModifierMagnitude(SetByCaller);
 }
 

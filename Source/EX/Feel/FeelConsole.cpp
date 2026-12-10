@@ -15,7 +15,10 @@
 #include "Feel/Data/FeelTableRows.h"
 #include "Feel/Combat/CombatMoveValidator.h"
 #include "Engine/DataTable.h"
+#include "EngineUtils.h"
 #include "Feel/Combat/FeelTrainingDummy.h"
+#include "Feel/Combat/FeelEnemyCharacter.h"
+#include "Feel/Combat/FeelDamageableComponent.h"
 #include "Feel/Core/FeelProbeComponent.h"
 #include "Feel/Core/FeelCombatComponent.h"
 #include "Feel/Core/FeelTuningSubsystem.h"
@@ -88,11 +91,55 @@ namespace FeelConsole
 		}
 	}
 
-	/** Feel.SpawnDummy [距离] —— 在玩家前方生成训练木桩 */
+	/** Feel.SpawnDummy [距离] —— 在玩家前方生成被动训练木桩 */
 	static void SpawnDummy(const TArray<FString>& Args, UWorld* World)
 	{
 		const float Distance = Args.Num() > 0 ? FCString::Atof(*Args[0]) : 180.f;
 		AFeelTrainingDummy::SpawnInFrontOfPlayer(World, Distance);
+	}
+
+	/** Feel.SpawnEnemy [距离=240] [是否主动攻击 0/1=1] —— 在玩家前方生成可反击敌方战斗体 */
+	static void SpawnEnemy(const TArray<FString>& Args, UWorld* World)
+	{
+		const float Distance = Args.Num() >= 1 ? FCString::Atof(*Args[0]) : 240.f;
+		const bool bAutoAttack = Args.Num() >= 2 ? (FCString::Atoi(*Args[1]) != 0) : true;
+		AFeelEnemyCharacter::SpawnInFrontOfPlayer(World, Distance, bAutoAttack);
+	}
+
+	/** Feel.EnemyAutoAttack [0/1] —— 批量开关场景中所有测试敌兵的主动攻击循环 */
+	static void SetEnemyAutoAttack(const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World) { return; }
+		const bool bEnable = (Args.Num() == 0) || (FCString::Atoi(*Args[0]) != 0);
+		int32 Count = 0;
+		for (TActorIterator<AFeelEnemyCharacter> It(World); It; ++It)
+		{
+			It->bAutoAttack = bEnable;
+			++Count;
+		}
+		UE_LOG(LogFeel, Display, TEXT("[FeelEnemy] 已切换 %d 名敌兵 AutoAttack=%d"), Count, bEnable ? 1 : 0);
+	}
+
+	/** Feel.ResetEnemies —— 重置场景中全部敌兵与木桩的血量、气与战斗状态 */
+	static void ResetEnemies(const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World) { return; }
+		int32 EnemyCount = 0;
+		for (TActorIterator<AFeelEnemyCharacter> It(World); It; ++It)
+		{
+			It->ResetCombatant();
+			++EnemyCount;
+		}
+		int32 DummyCount = 0;
+		for (TActorIterator<AFeelTrainingDummy> It(World); It; ++It)
+		{
+			if (UFeelDamageableComponent* Dmg = It->GetDamageable())
+			{
+				Dmg->ResetVitalsToMax();
+				++DummyCount;
+			}
+		}
+		UE_LOG(LogFeel, Display, TEXT("[FeelEnemy] 已重置 %d 名敌兵与 %d 个木桩"), EnemyCount, DummyCount);
 	}
 
 	static void PrintVersion()
@@ -403,8 +450,23 @@ namespace FeelConsole
 
 static FAutoConsoleCommandWithWorldAndArgs GFeelSpawnDummy(
 	TEXT("Feel.SpawnDummy"),
-	TEXT("在玩家前方生成训练木桩：Feel.SpawnDummy [距离]，默认 180"),
+	TEXT("在玩家前方生成被动训练木桩：Feel.SpawnDummy [距离]，默认 180"),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FeelConsole::SpawnDummy));
+
+static FAutoConsoleCommandWithWorldAndArgs GFeelSpawnEnemy(
+	TEXT("Feel.SpawnEnemy"),
+	TEXT("在玩家前方生成架构化测试敌兵：Feel.SpawnEnemy [距离=240] [主动攻击 0/1=1]"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FeelConsole::SpawnEnemy));
+
+static FAutoConsoleCommandWithWorldAndArgs GFeelEnemyAutoAttack(
+	TEXT("Feel.EnemyAutoAttack"),
+	TEXT("开关场景内全部测试敌兵的主动攻击循环：Feel.EnemyAutoAttack [0/1]"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FeelConsole::SetEnemyAutoAttack));
+
+static FAutoConsoleCommandWithWorldAndArgs GFeelResetEnemies(
+	TEXT("Feel.ResetEnemies"),
+	TEXT("重置场景内全部测试敌兵与木桩的血量、气与战斗状态"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FeelConsole::ResetEnemies));
 
 static FAutoConsoleCommand GCombatValidateAll(
 	TEXT("Combat.ValidateAll"),

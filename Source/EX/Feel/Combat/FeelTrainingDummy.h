@@ -11,6 +11,7 @@
 
 class UCapsuleComponent;
 class UStaticMeshComponent;
+class UTextRenderComponent;
 class UFeelDamageableComponent;
 class UAbilitySystemComponent;
 class UFeelAttributeSet;
@@ -37,6 +38,7 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
 	UPROPERTY(VisibleAnywhere, Category = "Feel")
@@ -44,6 +46,10 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Feel")
 	TObjectPtr<UStaticMeshComponent> Mesh;
+
+	/** 头顶 3D 血量/气槽读数（事件驱动刷新，零 Tick） */
+	UPROPERTY(VisibleAnywhere, Category = "Feel")
+	TObjectPtr<UTextRenderComponent> StatusText;
 
 	UPROPERTY(VisibleAnywhere, Category = "Feel")
 	TObjectPtr<UFeelDamageableComponent> Damageable;
@@ -58,4 +64,12 @@ private:
 	/** 受击时短暂染色，给一个看得见的反馈 */
 	UFUNCTION()
 	void HandleDamaged(float Damage, AActor* DamageInstigator);
+
+	UFUNCTION()
+	void HandleVitalChanged(float NewValue, float OldValue, AActor* InstigatorActor);
+
+	void UpdateStatusText();
+	void AutoResetDummy();
+
+	FTimerHandle ResetTimerHandle;
 };

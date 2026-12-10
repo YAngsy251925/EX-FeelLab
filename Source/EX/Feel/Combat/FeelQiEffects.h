@@ -31,6 +31,18 @@ public:
 	static const FName QiSetByCallerKey;
 };
 
+/** 1b) 瞬时血量变化：Magnitude 取 Spec 的 SetByCaller(Data.Damage)，作用于 Health，保证无资产环境下伤害也走真 GAS GE 管线 */
+UCLASS()
+class EX_API UGE_HealthChange : public UGameplayEffect
+{
+	GENERATED_BODY()
+
+public:
+	UGE_HealthChange();
+
+	static const FName DamageSetByCallerKey;
+};
+
 /** 2) 格挡持续耗气：Infinite + 0.2s 周期扣气，同时授予 State.Combat.Blocking */
 UCLASS()
 class EX_API UGE_QiDrainBlocking : public UGameplayEffect

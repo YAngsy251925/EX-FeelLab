@@ -90,7 +90,7 @@ flowchart TD
 
 ## 量化手感与自动化验证体系
 
-### 无头 `-NullRHI` 自动化单元测试（11 / 11 全绿通过）
+### 无头 `-NullRHI` 自动化单元测试（14 / 14 全绿通过）
 源码：[`EX3CArchitectureTest.cpp`](Source/EX/Feel/Core/Tests/EX3CArchitectureTest.cpp) · [`FeelMetricsTest.cpp`](Source/EX/Feel/Core/Tests/FeelMetricsTest.cpp)
 
 ```powershell
@@ -100,9 +100,12 @@ UnrealEditor-Cmd.exe EX.uproject -NullRHI -NoSound -Unattended -ExecCmds="Automa
 | 测试用例 | 验证目标 | 状态 |
 |---|---|---|
 | `EX.3C.Camera.ModeStackBlending` | `UEXCameraModeStack` 权重混合与栈顶收敛后自动裁剪下层模式 | **PASS** |
+| `EX.3C.Combatant.EnemyRealHitboxVsPlayerParryAndBlock` | 敌兵 `AFeelEnemyCharacter` 真实 3D 刀刃扫掠 vs 玩家 120ms 精防弹反（削敌 30 气 + 敌硬直）与残气格挡破防（真扣血） | **PASS** |
 | `EX.3C.GAS.BlockDrainAndGuardBreak` | `GA_FeelBlock` 周期耗气 + 同帧格挡受击气空触发 `GA_GuardBreak` + CMC(100) + 互斥封锁 + 破防不写血量 | **PASS** |
 | `EX.3C.GAS.ParryShredsAttackerQi` | `GA_FeelParry` 120ms 精防免伤免扣气 + 削木桩气（100→70）+ 窗口自动过期 | **PASS** |
 | `EX.3C.GAS.QiReserveFloorAndGainOnHit` | `Qi == Cost + ReserveFloor(20)` 精确边界放行/超界拒绝 + 命中回气 | **PASS** |
+| `EX.3C.Hitbox.SweepDedupTeamAndIFrame` | `UFeelHitboxComponent` 多目标横斩、帧率无关多段计数去重（`MaxHitsPerTarget` + `MinRehitInterval`）、阵营过滤与无敌帧拦截 | **PASS** |
+| `EX.3C.Hurtbox.BodyPartsAndThreeStagePipeline` | `UFeelDamageableComponent` 部位倍率（`BoneName`/`ComponentName`）、四向受击方向与 `Precalculation → Pretake → Taken` 三段式伤害管道 | **PASS** |
 | `EX.3C.Input.BlockMoveRefCount` | `BlockAll` / `BlockMove` 并发引用计数与句柄防重放 | **PASS** |
 | `EX.3C.Input.PopInputModeReplay` | `PopInputMode` 重复释放不误扣同标签其他持有者 | **PASS** |
 | `EX.3C.Input.TracePreInputQuery` | 256 槽环形覆盖、`WasPressedWithin` 预输入窗、结局升级与 `IsHeld` | **PASS** |

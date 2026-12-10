@@ -42,6 +42,8 @@
 #include "Input/EXInputTypes.h"
 #include "Feel/Combat/FeelGameplayTags.h"
 #include "Feel/Combat/FeelQiComponent.h"
+#include "Feel/Combat/FeelHitboxComponent.h"
+#include "Feel/Combat/CombatHitSweepData.h"
 
 #include "Feel/Combat/WindowEvaluator.h"
 #include "Feel/Data/FeelMoveTiming.h"
@@ -249,10 +251,26 @@ void UFeelCombatComponent::BeginPlay()
 
 	// 验收脚本（A4）：Saved/A4Script.txt 存在才生效
 	LoadA4Script();
+
+	// 订阅统一伤害盒命中确认事件（日志、命中回气、被精防反馈全走同一回调）
+	if (UFeelHitboxComponent* Hitbox = ResolveHitbox())
+	{
+		HitboxConfirmedHandle = Hitbox->OnHitConfirmed.AddUObject(this, &UFeelCombatComponent::HandleHitboxConfirmed);
+	}
 }
 
 void UFeelCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	EndActiveHitWindow();
+	if (UFeelHitboxComponent* Hitbox = ResolveHitbox())
+	{
+		if (HitboxConfirmedHandle.IsValid())
+		{
+			Hitbox->OnHitConfirmed.Remove(HitboxConfirmedHandle);
+			HitboxConfirmedHandle.Reset();
+		}
+	}
+
 	// 输入层生命周期由 Pawn 组件与子系统自己管；这里只丢掉引用，监听者捕获的是弱指针
 	InputAgent = nullptr;
 
@@ -967,9 +985,11 @@ void UFeelCombatComponent::ResumeDeferredMove(const FGameplayTag& MoveTag)
 
 void UFeelCombatComponent::RestoreMovementPolicy()
 {
-	// 无论是否曾经标记 bMovementPolicyActive，先确保 ASC 状态标签与自定义 CMC 策略对称清理
+	// 无论是否曾经标记 bMovementPolicyActive，先确保判定窗、ASC 状态标签与自定义 CMC 策略对称清理
+	EndActiveHitWindow();
 	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_ATTACKING, false);
 	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_ROTATION_LOCKED, false);
+	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_IFRAME, false);
 
 	if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
 	{
@@ -2581,7 +2601,7 @@ bool UFeelCombatComponent::ExecuteMoveInternal(const FGameplayTag& MoveTag, cons
 	OnMoveStarted.Broadcast(MoveTag);
 
 	bHitstopFired = false;
-	bHitResolved = false;
+	EndActiveHitWindow();
 	LastWindowState = Feel::WindowEvaluator::Evaluate(ActiveTiming, 0);
 	UpdateStateFromWindows(LastWindowState);
 	ExpireAllPendingEdges(TEXT("出招"));
@@ -2771,6 +2791,7 @@ void UFeelCombatComponent::TryDodge(const FFeelInputIntent& Intent)
 
 	bDodging = true;
 	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_DODGING, true);
+	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_IFRAME, true);
 	if (UEXCharacterMovementComponent* ExCMC = Cast<UEXCharacterMovementComponent>(Character->GetCharacterMovement()))
 	{
 		FEXMovementPolicy DodgePolicy;
@@ -2848,6 +2869,7 @@ void UFeelCombatComponent::FinishDodge()
 {
 	bDodging = false;
 	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_DODGING, false);
+	SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_IFRAME, false);
 	if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
 	{
 		if (UEXCharacterMovementComponent* ExCMC = Cast<UEXCharacterMovementComponent>(Character->GetCharacterMovement()))
@@ -2883,8 +2905,10 @@ void UFeelCombatComponent::AdvanceMove(float DeltaTime)
 		return;
 	}
 
+	// 帧率防跳段钳制：单帧 DeltaTime 上限 100ms，避免卡顿/GC 尖峰一帧跨过整个 Active/Cancel 窗口
+	const float ClampedDeltaTime = FMath::Clamp(DeltaTime, 0.f, 0.1f);
 	const float FrameRate = FMath::Max(1.f, static_cast<float>(ActiveMove->FrameRate));
-	FrameAccumulator += DeltaTime * FrameRate;
+	FrameAccumulator += ClampedDeltaTime * FrameRate;
 
 	while (FrameAccumulator >= 1.0)
 	{
@@ -2893,6 +2917,8 @@ void UFeelCombatComponent::AdvanceMove(float DeltaTime)
 
 		if (CurrentFrame >= ActiveTiming.GetTotalFrames())
 		{
+			EndActiveHitWindow();
+			SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_IFRAME, false);
 			bMoveActive = false;
 			AddCsvRow(CurrentFrame, TEXT("MoveEnd"), DeltaTime * 1000.f);
 			UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 招式结束（%d 帧）"), ActiveTiming.GetTotalFrames());
@@ -2976,10 +3002,21 @@ void UFeelCombatComponent::AdvanceMove(float DeltaTime)
 			LastWindowState = State;
 		}
 
-		// 进入判定帧 → 结算一次命中（扫前方球形，找可受击组件）
-		if (State.bActive && !bHitResolved)
+		// 同步无敌帧状态标签至 ASC（Hurtbox 统一读 State.Combat.IFrame 规避受击）
+		SyncCombatStateTag(TAG_FEEL_STATE_COMBAT_IFRAME, State.bIFrame || bDodging);
+
+		// 判定窗生命周期：进入 Active 开启伤害盒，整个 Active 期间每帧扫掠（单招去重、防高速穿模），离开即关闭
+		if (State.bActive)
 		{
-			ResolveHit();
+			if (!bHitWindowOpen)
+			{
+				BeginActiveHitWindow();
+			}
+			SampleActiveHitWindow();
+		}
+		else if (bHitWindowOpen)
+		{
+			EndActiveHitWindow();
 		}
 
 		// 顿帧触发：到解析出的触发帧就冻结（默认 = 判定帧起点，可在面板上拖动指针改）
@@ -3116,69 +3153,99 @@ void UFeelCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 
 }
 
-void UFeelCombatComponent::ResolveHit()
+UFeelHitboxComponent* UFeelCombatComponent::ResolveHitbox() const
 {
-	AActor* Owner = GetOwner();
-	UWorld* World = GetWorld();
-	if (!Owner || !World)
+	return GetOwner() ? GetOwner()->FindComponentByClass<UFeelHitboxComponent>() : nullptr;
+}
+
+void UFeelCombatComponent::BeginActiveHitWindow()
+{
+	UFeelHitboxComponent* Hitbox = ResolveHitbox();
+	if (!Hitbox || !ActiveMove)
 	{
 		return;
 	}
 
-	const FVector Forward = Owner->GetActorForwardVector();
-	const FVector Start = Owner->GetActorLocation() + Forward * 60.f + FVector(0.f, 0.f, 50.f);
-	const FVector End = Start + Forward * 80.f;
-
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(FeelHit), /*bTraceComplex=*/false, Owner);
-
-	TArray<FHitResult> Hits;
-	World->SweepMultiByChannel(Hits, Start, End, FQuat::Identity, ECC_Pawn,
-		FCollisionShape::MakeSphere(35.f), Params);
-
-	for (const FHitResult& Hit : Hits)
+	FFeelHitboxSweepSpec Spec;
+	Spec.MoveTag = ActiveMoveTag;
+	Spec.Damage = ActiveMove->Damage;
+	Spec.GuardQiDamage = ActiveMove->GuardQiDamage;
+	Spec.QiGainOnHit = ActiveMove->QiGainOnHit;
+	Spec.VictimHitstopFrames = ActiveMove->GetResolvedVictimHitstopFrames();
+	Spec.MaxTargets = 0; // 横斩允许命中多个目标，单招去重由 UFeelHitboxComponent 保证
+	Spec.AttackerTeam = EFeelCombatTeam::Player;
+	if (!ActiveMove->SweepData.IsNull())
 	{
-		AActor* HitActor = Hit.GetActor();
-		if (!HitActor)
+		Spec.BakedSweepData = ActiveMove->SweepData.LoadSynchronous();
+	}
+
+	if (const UFeelDamageableComponent* OwnerDmg = GetOwner() ? GetOwner()->FindComponentByClass<UFeelDamageableComponent>() : nullptr)
+	{
+		Spec.AttackerTeam = OwnerDmg->Team;
+	}
+
+	Hitbox->BeginHitWindow(Spec);
+	bHitWindowOpen = true;
+}
+
+void UFeelCombatComponent::SampleActiveHitWindow()
+{
+	if (!bHitWindowOpen)
+	{
+		return;
+	}
+	if (UFeelHitboxComponent* Hitbox = ResolveHitbox())
+	{
+		Hitbox->SampleHitWindow(CurrentFrame);
+	}
+}
+
+void UFeelCombatComponent::EndActiveHitWindow()
+{
+	if (!bHitWindowOpen)
+	{
+		return;
+	}
+	if (UFeelHitboxComponent* Hitbox = ResolveHitbox())
+	{
+		Hitbox->EndHitWindow();
+	}
+	bHitWindowOpen = false;
+}
+
+void UFeelCombatComponent::HandleHitboxConfirmed(const FFeelHitReport& Report)
+{
+	AActor* Owner = GetOwner();
+	if (!Owner)
+	{
+		return;
+	}
+
+	UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 命中 %s（帧 %d，招式 %s，结果=%s，伤害=%.1f）"),
+		*GetNameSafe(Report.Victim.Get()), Report.MoveFrame, *Report.MoveTag.ToString(),
+		*UEnum::GetValueAsString(Report.Outcome), Report.Damage);
+
+	if (UFeelRecordSubsystem* Recorder = UFeelRecordSubsystem::Get(this))
+	{
+		Recorder->LogEvent(TEXT("hitconfirm"), FString::Printf(TEXT("%s @frame %d outcome=%d"),
+			*GetNameSafe(Report.Victim.Get()), Report.MoveFrame, static_cast<int32>(Report.Outcome)));
+	}
+
+	// 阶段 G（气架构 §5.3）：服务端确认命中后回复攻击方气值（拒绝客户端自报命中；被精防弹反时不回气）
+	if (Report.Outcome == EFeelHitOutcome::Hit || Report.Outcome == EFeelHitOutcome::GuardBroken)
+	{
+		if (Report.QiGainOnHit > 0.f && Owner->HasAuthority())
 		{
-			continue;
+			if (UFeelQiComponent* QiComp = Owner->FindComponentByClass<UFeelQiComponent>())
+			{
+				QiComp->Gain(Report.QiGainOnHit, Owner);
+			}
 		}
-
-		if (UFeelDamageableComponent* Damageable = HitActor->FindComponentByClass<UFeelDamageableComponent>())
-		{
-			const float Damage = 10.f;
-			const int32 VictimHitstopFrames = ActiveMove ? ActiveMove->GetResolvedVictimHitstopFrames() : 0;
-
-			UE_LOG(LogFeel, Display, TEXT("[FeelCombat] 命中 %s（帧 %d）"),
-				*GetNameSafe(HitActor), CurrentFrame);
-
-			if (UFeelRecordSubsystem* Recorder = UFeelRecordSubsystem::Get(this))
-			{
-				Recorder->LogEvent(TEXT("hitconfirm"), FString::Printf(TEXT("%s @frame %d"), *GetNameSafe(HitActor), CurrentFrame));
-			}
-
-			const EFeelHitOutcome HitOutcome = Damageable->ApplyHit(Damage, Owner, VictimHitstopFrames);
-			bHitResolved = true;
-
-			// 阶段 G（气架构 §5.3）：服务端确认命中后回复攻击方气值（拒绝客户端自报命中；被精防弹反时不回气）
-			if (HitOutcome == EFeelHitOutcome::Hit || HitOutcome == EFeelHitOutcome::GuardBroken)
-			{
-				const float GainAmount = ActiveMove ? ActiveMove->QiGainOnHit : 0.f;
-				if (GainAmount > 0.f && Owner->HasAuthority())
-				{
-					if (UFeelQiComponent* QiComp = Owner->FindComponentByClass<UFeelQiComponent>())
-					{
-						QiComp->Gain(GainAmount, Owner);
-					}
-				}
-			}
-			else if (HitOutcome == EFeelHitOutcome::Parried)
-			{
-				UE_LOG(LogFeel, Display, TEXT("[FeelCombat] %s 攻击被 %s 精防弹反（不回气）"),
-					*GetNameSafe(Owner), *GetNameSafe(HitActor));
-			}
-
-			return; // 一招只结算一个目标
-		}
+	}
+	else if (Report.Outcome == EFeelHitOutcome::Parried)
+	{
+		UE_LOG(LogFeel, Display, TEXT("[FeelCombat] %s 攻击被 %s 精防弹反（不回气）"),
+			*GetNameSafe(Owner), *GetNameSafe(Report.Victim.Get()));
 	}
 }
 

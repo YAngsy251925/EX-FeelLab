@@ -185,6 +185,30 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feel|Weapon|Trail")
 	FVector WeaponTrailRelativeLocation = FVector(0.f, 0.f, 250.f);
 
+	// ---- 武器刀刃伤害盒采样（供 UFeelHitboxComponent Tier 2 跨帧连续扫掠）----
+	/** 刀根 Socket 名（网格存在该 Socket 时优先使用，否则退回 BladeBaseLocalOffset） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feel|Weapon|Hitbox")
+	FName BladeBaseSocket = TEXT("BladeBase");
+
+	/** 刀尖 Socket 名（网格存在该 Socket 时优先使用，否则退回 BladeTipLocalOffset） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feel|Weapon|Hitbox")
+	FName BladeTipSocket = TEXT("BladeTip");
+
+	/** 无 Socket 时的刀根本地坐标 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feel|Weapon|Hitbox")
+	FVector BladeBaseLocalOffset = FVector(0.f, 0.f, 15.f);
+
+	/** 无 Socket 时的刀尖本地坐标（与 WeaponTrailRelativeLocation 同口径） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Feel|Weapon|Hitbox")
+	FVector BladeTipLocalOffset = FVector(0.f, 0.f, 250.f);
+
+	/**
+	 * 获取当前帧武器刀刃的世界空间线段（刀根 → 刀尖）。
+	 * 仅在武器持于手中且网格有效时返回 true。
+	 */
+	UFUNCTION(BlueprintPure, Category = "Feel|Weapon|Hitbox")
+	bool GetWeaponBladeWorldSegment(FVector& OutBase, FVector& OutTip) const;
+
 	// ---- 事件 ----
 
 	UPROPERTY(BlueprintAssignable, Category = "Feel|Weapon")

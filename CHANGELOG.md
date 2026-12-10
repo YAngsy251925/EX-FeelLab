@@ -7,6 +7,13 @@
 > (33) 及更早的条目（约 380 行）未能恢复。下面 (36)(35) 为逐字保留，(34) 只保留了标题与部分正文。
 > 若本机有卷影副本 / OneDrive 历史版本，请优先从那里恢复完整文件。
 
+## 2026-12-10（M4 · Hitbox / Hurtbox & Combatant）— 统一伤害盒 + 部位受击盒与三段式伤害管道 + 可反击敌兵 + 14/14 自动化测试
+
+- **统一伤害盒与阵营体系（`FeelHitTypes` / `UFeelHitboxComponent`）**：玩家与敌兵共用同一空间扫掠组件，支持三层扫掠优先级（`UCombatHitSweepData` 离线烘焙段 > `WeaponEquipComponent` / 自定义刀刃跨帧子步防穿模扫掠 > 表驱动前方胶囊兜底）、帧率无关每目标计数去重（`MaxHitsPerTarget` + `MinRehitInterval` + `ActiveWindowSeq` 回调重入守卫）、阵营友伤过滤（`EFeelCombatTeam`）与 `Feel.DebugHitbox 0/1` 彩色 Debug 线框可视化；`AdvanceMove` 增加 100ms 单帧 `DeltaTime` 钳制防卡顿跳段。
+- **部位受击盒与三段式伤害管道（`UFeelDamageableComponent` / `UGE_HealthChange`）**：新增 `FFeelHurtboxPart`（按 `BoneName`/`ComponentName` 乘算部位伤害与削气倍率，未配回退整身胶囊）、四向相对受击方向 `EFeelHitDirection`、`FFeelDamageContext` 与 `Precalculation → Pretake → Taken` 三段式钩子、`State.Combat.IFrame` 无敌帧统一拦截；默认使用原生 `UGE_HealthChange` 并自动校验蓝图覆盖 GE 避免空属性静默 0 伤；`FCombatMoveRow` 新增表驱动 `Damage` 与 `GuardQiDamage` 列。
+- **架构化敌方战斗体（`AFeelEnemyCharacter`）与升级木桩（`AFeelTrainingDummy`）**：敌兵基类完全复用与玩家一致的 `UEXCharacterMovementComponent` 策略栈、`ASC + UFeelAttributeSet(Health/Qi)`、`UFeelDamageableComponent`、`UFeelHitboxComponent` 与 `UGA_GuardBreak`，支持前摇预警（黄）→ 真实 3D 刀刃扫掠（红）→ 被精防弹反硬直（紫）与头顶 3D 实时状态牌；新增 `Feel.SpawnEnemy` / `Feel.EnemyAutoAttack` / `Feel.ResetEnemies` 调试命令。
+- **验证**：新增 `EX.3C.Hitbox.SweepDedupTeamAndIFrame`、`EX.3C.Hurtbox.BodyPartsAndThreeStagePipeline` 与 `EX.3C.Combatant.EnemyRealHitboxVsPlayerParryAndBlock`，全套 `-NullRHI` 自动化测试扩展至 **14 / 14** 全绿通过。
+
 ## 2026-12-10（M4 · 阶段 G）— 薄壳 GAS 战斗能力全闭环（预测攻击 / 格挡耗气 / 120ms 精防 / 破防硬直 / 命中回气）
 
 - **原生标签与 GE 集合**：`EXInputTags` 增 `EX.Input.Block / Parry`；`FeelGameplayTags` 增 `Ability.Combat.*` 与 `Event.Combat.GuardBreak / ParrySuccess`；`FeelQiEffects` 新增基于 UE 5.8 `UTargetTagsGameplayEffectComponent` 的 `UGE_QiDrainBlocking`（Infinite + 0.2s 周期耗气）、`UGE_ParryWindow`（120ms Duration）与 `UGE_GuardBreak`（1.5s Duration，绝不写血量）。

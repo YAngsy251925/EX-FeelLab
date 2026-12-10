@@ -207,5 +207,5 @@ struct FEXMovementPolicy
 | **M1（已完成）** | 落地 `Source/EX/Camera/`（完整 `CameraModeStack` + `ThirdPerson` + `LockOn` + `CombatBias`）与 `Source/EX/Character/EXCharacterMovementComponent`（优先级策略栈） | 编译通过 + 自动化测试 100% 通过 |
 | **M2（已完成）** | 落地 `FEXInputTrace` 轻量预输入回查（`PreInputBufferSeconds = 0.15s`）+ 纯 `FGameplayTag` 输入路由 + 无头自动化测试套件 | UBT 编译通过 + PIE 手感 3 项验收通过 |
 | **M3（已完成）** | 剥离 `UFeelDebugHarnessComponent`；`AEXSandboxCharacter` 正式接管 `UEXCharacterMovementComponent`、挂接 `UEXCameraComponent`（`EX.Camera.UseModeStack 0/1` 热切）；建立 `FeelGameplayTags` 状态总线驱动 3C 联动 | UBT 221/221 通过 + `-NullRHI` **8 / 8** 测试全绿（含 `EX.3C.Integration.TagBusDrivesCameraAndCMC`） |
-| **M4-G（已完成）** | 阶段 G 薄壳 GAS 能力全闭环：`UGA_FeelAttack`（`FPredictionKey` + 取消回滚）、`UGA_FeelBlock`（周期耗气 + CMC 40）、`UGA_FeelParry`（120ms 精防削敌气）、`UGA_GuardBreak`（气空破防 + CMC 100 + 不写血量）与 `QiGainOnHit` | UBT 编译全通过 + `-NullRHI` **11 / 11** 自动化测试全绿 |
+| **M4-G（已完成）** | 阶段 G 薄壳 GAS 能力全闭环（`GA_FeelAttack/Block/Parry/GuardBreak`、`QiGainOnHit`）+ 统一三层伤害盒（`UFeelHitboxComponent` 防穿模刀轨/多段计数去重/重入守卫/阵营）+ 部位受击盒与三段式伤害管道（`Precalculation → Pretake → Taken`）+ 架构化敌兵（`AFeelEnemyCharacter`） | UBT 编译全通过 + `-NullRHI` **14 / 14** 自动化测试全绿 |
 | **M4-F/H（下一阶段）** | 补齐 F 阶段 `metrics.json` 双跑回归基线（Δ ≤ 1 帧），并推进 H 阶段 2-Player PIE 四档 RTT（0/50/100/150ms）延迟退化曲线（S13） | F 基线 Δ ≤ 1 帧 + 2-Player PIE 通过 S13 门禁 |

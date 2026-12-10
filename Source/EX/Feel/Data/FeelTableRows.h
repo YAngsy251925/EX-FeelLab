@@ -163,6 +163,14 @@ struct EX_API FCombatMoveRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "7.资源", meta = (ClampMin = "0"))
 	float QiGainOnHit = 10.f;
 
+	/** 本招基础伤害（由 UFeelHitboxComponent 消费，取代硬编码常量） */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "7.资源", meta = (ClampMin = "0"))
+	float Damage = 10.f;
+
+	/** 本招命中格挡目标时扣除的格挡气量（压破防御的威力） */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "7.资源", meta = (ClampMin = "0"))
+	float GuardQiDamage = 25.f;
+
 	/**
 	 * 可选：本招专用的气 GE 资产（手建的 UGameplayEffect 蓝图）。
 	 * 填了就**忽略 QiCost**，改用该资产自带的 Modifier 幅度；留空走内置 UGE_QiChange + QiCost。

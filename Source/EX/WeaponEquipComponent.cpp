@@ -83,6 +83,24 @@ void UWeaponEquipComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	Super::EndPlay(EndPlayReason);
 }
 
+bool UWeaponEquipComponent::GetWeaponBladeWorldSegment(FVector& OutBase, FVector& OutTip) const
+{
+	if (!WeaponMesh || !IsWeaponInHand() || !WeaponMesh->GetStaticMesh())
+	{
+		return false;
+	}
+
+	const FTransform BladeTM = WeaponMesh->GetComponentTransform();
+	OutBase = WeaponMesh->DoesSocketExist(BladeBaseSocket)
+		? WeaponMesh->GetSocketLocation(BladeBaseSocket)
+		: BladeTM.TransformPosition(BladeBaseLocalOffset);
+	OutTip = WeaponMesh->DoesSocketExist(BladeTipSocket)
+		? WeaponMesh->GetSocketLocation(BladeTipSocket)
+		: BladeTM.TransformPosition(BladeTipLocalOffset);
+
+	return FVector::DistSquared(OutBase, OutTip) > 1.f;
+}
+
 void UWeaponEquipComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);

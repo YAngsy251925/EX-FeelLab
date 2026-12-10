@@ -18,6 +18,7 @@ class UWeaponEquipComponent;
 class UFeelQiComponent;
 class UFeelFocusComponent;
 class UFeelDamageableComponent;
+class UFeelHitboxComponent;
 class UEXCameraComponent;
 class UEXCharacterMovementComponent;
 class UAbilitySystemComponent;
@@ -58,6 +59,10 @@ public:
 	/** 受击与防御裁决组件（支持格挡、破防与 120ms 精防弹反） */
 	UFUNCTION(BlueprintPure, Category = "Feel|Damage")
 	UFeelDamageableComponent* GetDamageable() const { return Damageable; }
+
+	/** 统一武器/招式伤害盒扫掠组件（防高速穿模 + 多目标去重 + Debug 线框） */
+	UFUNCTION(BlueprintPure, Category = "Feel|Hitbox")
+	UFeelHitboxComponent* GetHitbox() const { return Hitbox; }
 
 	/** 3C 策略栈自定义移动组件（单一写入者） */
 	UFUNCTION(BlueprintPure, Category = "EX|Movement")
@@ -102,6 +107,10 @@ protected:
 	/** 受击与防御裁决：支持玩家侧格挡耗气、破防与精防弹反 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feel|Damage")
 	TObjectPtr<UFeelDamageableComponent> Damageable;
+
+	/** 伤害盒扫掠组件：与敌方战斗体共享同一套扫掠与去重规则 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Feel|Hitbox")
+	TObjectPtr<UFeelHitboxComponent> Hitbox;
 
 	/** 3C 统一相机模式栈组件（默认关闭以保持 GASP 蓝图视角，可通过 EX.Camera.UseModeStack 1 热切演示） */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "EX|Camera")
